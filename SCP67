@@ -1,0 +1,1578 @@
+-- ============================================================
+-- Budgie Hub（SCP 游戏脚本）｜自制悬浮 UI 替代 DrRayLibrary
+-- 手机触摸适配：可拖动 / 右上角「−」收缩展开 / 列表滚动 / 输入框 / 下拉选择
+-- 仅用于学习研究，违反 Roblox 用户协议，存在封禁风险
+-- ============================================================
+local uiTween = game:GetService("TweenService")
+local uiInput = game:GetService("UserInputService")
+local uiLP = game:GetService("Players").LocalPlayer
+
+local uiGui
+local uiPanel
+local uiContent
+local uiOrder = 0
+local uiSliders = {}
+local uiExpanded = true
+local uiLastToggle = 0
+local uiOverlay
+local uiOverlayList
+local uiOverlayTitle
+
+local UI_EXPAND = UDim2.fromOffset(300, 420)
+local UI_COLLAPSE = UDim2.fromOffset(58, 36)
+
+local function uiHost()
+	if gethui then
+		return gethui()
+	end
+	return game:GetService("CoreGui")
+end
+
+local function uiNext()
+	uiOrder = uiOrder + 1
+	return uiOrder
+end
+
+local function uiTweenSize(target)
+	pcall(function()
+		uiTween:Create(uiPanel, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Size = target }):Play()
+	end)
+end
+
+local function uiToggleExpand()
+	if os.clock() - uiLastToggle < 0.3 then
+		return
+	end
+	uiLastToggle = os.clock()
+	uiExpanded = not uiExpanded
+	local btn = uiPanel:FindFirstChild("Header"):FindFirstChild("Minus")
+	if uiExpanded then
+		uiContent.Visible = true
+		btn.Text = "−"
+		btn.Size = UDim2.fromOffset(38, 28)
+		uiTweenSize(UI_EXPAND)
+	else
+		uiContent.Visible = false
+		btn.Text = "+"
+		btn.Size = UDim2.fromOffset(28, 22)
+		uiTweenSize(UI_COLLAPSE)
+	end
+end
+
+local function uiBuild(title)
+	if uiGui then
+		return
+	end
+
+	uiGui = Instance.new("ScreenGui")
+	uiGui.Name = "BudgieHub_UI"
+	uiGui.ResetOnSpawn = false
+	uiGui.IgnoreGuiInset = true
+	uiGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	uiGui.DisplayOrder = 950
+	uiGui.Parent = uiHost()
+
+	local scale = Instance.new("UIScale")
+	scale.Parent = uiGui
+	local function refreshScale()
+		local cam = workspace.CurrentCamera
+		if not cam then
+			return
+		end
+		local vp = cam.ViewportSize
+		scale.Scale = math.clamp(math.min(vp.X / 520, vp.Y / 860), 0.7, 1.2)
+	end
+	refreshScale()
+	if workspace.CurrentCamera then
+		workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(refreshScale)
+	end
+
+	uiPanel = Instance.new("Frame")
+	uiPanel.Name = "Panel"
+	uiPanel.Size = UI_EXPAND
+	uiPanel.AnchorPoint = Vector2.new(0.5, 0)
+	uiPanel.Position = UDim2.new(0.5, 0, 0, 60)
+	uiPanel.BackgroundColor3 = Color3.fromRGB(18, 14, 30)
+	uiPanel.BorderSizePixel = 0
+	uiPanel.ClipsDescendants = true
+	uiPanel.Active = true
+	uiPanel.ZIndex = 1
+	uiPanel.Parent = uiGui
+	local pc = Instance.new("UICorner")
+	pc.CornerRadius = UDim.new(0, 12)
+	pc.Parent = uiPanel
+	local ps = Instance.new("UIStroke")
+	ps.Color = Color3.fromRGB(136, 84, 232)
+	ps.Thickness = 1.6
+	ps.Transparency = 0.25
+	ps.Parent = uiPanel
+
+	local header = Instance.new("Frame")
+	header.Name = "Header"
+	header.Size = UDim2.new(1, 0, 0, 36)
+	header.BackgroundColor3 = Color3.fromRGB(27, 20, 46)
+	header.BorderSizePixel = 0
+	header.ZIndex = 3
+	header.Parent = uiPanel
+	local hc = Instance.new("UICorner")
+	hc.CornerRadius = UDim.new(0, 12)
+	hc.Parent = header
+
+	local titleLabel = Instance.new("TextLabel")
+	titleLabel.Position = UDim2.fromOffset(12, 0)
+	titleLabel.Size = UDim2.new(1, -60, 1, 0)
+	titleLabel.BackgroundTransparency = 1
+	titleLabel.Text = title or "Budgie Hub"
+	titleLabel.Font = Enum.Font.GothamBold
+	titleLabel.TextSize = 14
+	titleLabel.TextColor3 = Color3.fromRGB(228, 212, 255)
+	titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+	titleLabel.TextTruncate = Enum.TextTruncate.AtEnd
+	titleLabel.Parent = header
+
+	local minus = Instance.new("TextButton")
+	minus.Name = "Minus"
+	minus.AnchorPoint = Vector2.new(1, 0.5)
+	minus.Position = UDim2.new(1, -5, 0.5, 0)
+	minus.Size = UDim2.fromOffset(38, 28)
+	minus.BackgroundColor3 = Color3.fromRGB(62, 40, 104)
+	minus.BorderSizePixel = 0
+	minus.Text = "−"
+	minus.Font = Enum.Font.GothamBold
+	minus.TextSize = 17
+	minus.TextColor3 = Color3.new(1, 1, 1)
+	minus.AutoButtonColor = false
+	minus.ZIndex = 10
+	minus.Parent = header
+	local mc = Instance.new("UICorner")
+	mc.CornerRadius = UDim.new(0, 7)
+	mc.Parent = minus
+
+	uiContent = Instance.new("ScrollingFrame")
+	uiContent.Position = UDim2.fromOffset(0, 36)
+	uiContent.Size = UDim2.new(1, 0, 1, -36)
+	uiContent.BackgroundTransparency = 1
+	uiContent.BorderSizePixel = 0
+	uiContent.ScrollBarThickness = 3
+	uiContent.ScrollBarImageColor3 = Color3.fromRGB(120, 80, 200)
+	uiContent.CanvasSize = UDim2.new(0, 0, 0, 0)
+	uiContent.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	uiContent.ScrollingDirection = Enum.ScrollingDirection.Y
+	uiContent.ElasticBehavior = Enum.ElasticBehavior.WhenScrollable
+	uiContent.ZIndex = 1
+	uiContent.Parent = uiPanel
+
+	local layout = Instance.new("UIListLayout")
+	layout.Padding = UDim.new(0, 6)
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+	layout.Parent = uiContent
+	local padding = Instance.new("UIPadding")
+	padding.PaddingLeft = UDim.new(0, 10)
+	padding.PaddingRight = UDim.new(0, 10)
+	padding.PaddingTop = UDim.new(0, 8)
+	padding.PaddingBottom = UDim.new(0, 10)
+	padding.Parent = uiContent
+
+	-- 拖动
+	local dragging = false
+	local dragInput = nil
+	local dragPos = nil
+	local function onGui(pos, gui)
+		local ap = gui.AbsolutePosition
+		local as = gui.AbsoluteSize
+		return pos.X >= ap.X and pos.X <= ap.X + as.X and pos.Y >= ap.Y and pos.Y <= ap.Y + as.Y
+	end
+	uiPanel.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			if onGui(input.Position, minus) then
+				return
+			end
+			dragging = true
+			dragInput = input.Position
+			dragPos = uiPanel.Position
+		end
+	end)
+	uiInput.InputChanged:Connect(function(input)
+		if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
+			return
+		end
+		if dragging and dragInput then
+			local delta = input.Position - dragInput
+			uiPanel.Position = UDim2.new(
+				dragPos.X.Scale,
+				dragPos.X.Offset + delta.X,
+				dragPos.Y.Scale,
+				dragPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+	uiInput.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+			dragInput = nil
+		end
+	end)
+
+	minus.Activated:Connect(uiToggleExpand)
+	minus.MouseButton1Click:Connect(uiToggleExpand)
+
+	-- 下拉选择遮挡层
+	uiOverlay = Instance.new("Frame")
+	uiOverlay.Name = "Overlay"
+	uiOverlay.Size = UDim2.new(1, -20, 1, -46)
+	uiOverlay.Position = UDim2.fromOffset(10, 42)
+	uiOverlay.BackgroundColor3 = Color3.fromRGB(22, 17, 36)
+	uiOverlay.BorderSizePixel = 0
+	uiOverlay.Visible = false
+	uiOverlay.ZIndex = 30
+	uiOverlay.Parent = uiPanel
+	local oc = Instance.new("UICorner")
+	oc.CornerRadius = UDim.new(0, 10)
+	oc.Parent = uiOverlay
+	local oList = Instance.new("ScrollingFrame")
+	oList.Size = UDim2.new(1, 0, 1, -40)
+	oList.Position = UDim2.fromOffset(0, 40)
+	oList.BackgroundTransparency = 1
+	oList.BorderSizePixel = 0
+	oList.ScrollBarThickness = 3
+	oList.ScrollBarImageColor3 = Color3.fromRGB(120, 80, 200)
+	oList.CanvasSize = UDim2.new(0, 0, 0, 0)
+	oList.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	oList.ZIndex = 31
+	oList.Parent = uiOverlay
+	local oLayout = Instance.new("UIListLayout")
+	oLayout.Padding = UDim.new(0, 5)
+	oLayout.Parent = oList
+	local oPad = Instance.new("UIPadding")
+	oPad.PaddingLeft = UDim.new(0, 8)
+	oPad.PaddingRight = UDim.new(0, 8)
+	oPad.PaddingTop = UDim.new(0, 6)
+	oPad.Parent = oList
+	local oTitle = Instance.new("TextLabel")
+	oTitle.Position = UDim2.fromOffset(10, 6)
+	oTitle.Size = UDim2.new(1, -60, 0, 28)
+	oTitle.BackgroundTransparency = 1
+	oTitle.Text = "选择"
+	oTitle.Font = Enum.Font.GothamBold
+	oTitle.TextSize = 12
+	oTitle.TextColor3 = Color3.fromRGB(210, 190, 240)
+	oTitle.TextXAlignment = Enum.TextXAlignment.Left
+	oTitle.ZIndex = 31
+	oTitle.Parent = uiOverlay
+	local oClose = Instance.new("TextButton")
+	oClose.AnchorPoint = Vector2.new(1, 0)
+	oClose.Position = UDim2.new(1, -6, 0, 6)
+	oClose.Size = UDim2.fromOffset(30, 26)
+	oClose.BackgroundColor3 = Color3.fromRGB(58, 40, 96)
+	oClose.BorderSizePixel = 0
+	oClose.Text = "×"
+	oClose.Font = Enum.Font.GothamBold
+	oClose.TextSize = 14
+	oClose.TextColor3 = Color3.new(1, 1, 1)
+	oClose.AutoButtonColor = false
+	oClose.ZIndex = 32
+	oClose.Parent = uiOverlay
+	oClose.MouseButton1Click:Connect(function()
+		uiOverlay.Visible = false
+	end)
+	uiOverlayTitle = oTitle
+	uiOverlayList = oList
+	print("[BudgieHub] 自制UI 已加载：可拖动 / 「−」收展开 / 列表可滚动")
+end
+
+local function uiSection(text)
+	uiOrder = uiOrder + 1
+	local f = Instance.new("Frame")
+	f.Size = UDim2.new(1, 0, 0, 24)
+	f.BackgroundTransparency = 1
+	f.LayoutOrder = uiOrder
+	f.Parent = uiContent
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.fromScale(1, 1)
+	l.BackgroundTransparency = 1
+	l.Text = text
+	l.Font = Enum.Font.GothamBold
+	l.TextSize = 12
+	l.TextColor3 = Color3.fromRGB(170, 130, 250)
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.Parent = f
+	return f
+end
+
+local function uiButton(label, desc, cb)
+	uiOrder = uiOrder + 1
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, 0, 0, 42)
+	btn.BackgroundColor3 = Color3.fromRGB(38, 29, 58)
+	btn.BorderSizePixel = 0
+	btn.AutoButtonColor = false
+	btn.Text = ""
+	btn.LayoutOrder = uiOrder
+	btn.Parent = uiContent
+	local cor = Instance.new("UICorner")
+	cor.CornerRadius = UDim.new(0, 9)
+	cor.Parent = btn
+	local l = Instance.new("TextLabel")
+	l.Position = UDim2.fromOffset(10, 0)
+	l.Size = UDim2.new(1, -20, 1, 0)
+	l.BackgroundTransparency = 1
+	l.Text = label
+	l.Font = Enum.Font.GothamBold
+	l.TextSize = 12
+	l.TextColor3 = Color3.fromRGB(235, 224, 255)
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.TextTruncate = Enum.TextTruncate.AtEnd
+	l.Parent = btn
+	if desc and #desc > 0 then
+		btn:SetAttribute("desc", desc)
+	end
+	local lastFire = 0
+	local function fire()
+		if os.clock() - lastFire < 0.35 then
+			return
+		end
+		lastFire = os.clock()
+		if type(cb) == "function" then
+			local ok, err = pcall(cb)
+			if not ok then
+				warn("[BudgieHub] " .. tostring(err))
+			end
+		end
+	end
+	btn.MouseButton1Click:Connect(fire)
+	btn.Activated:Connect(fire)
+	return btn
+end
+
+local function uiToggle(label, default, cb)
+	uiOrder = uiOrder + 1
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, 0, 0, 34)
+	row.BackgroundTransparency = 1
+	row.LayoutOrder = uiOrder
+	row.Parent = uiContent
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.new(1, -60, 1, 0)
+	l.BackgroundTransparency = 1
+	l.Text = label
+	l.Font = Enum.Font.Gotham
+	l.TextSize = 12
+	l.TextColor3 = Color3.fromRGB(220, 208, 240)
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.TextTruncate = Enum.TextTruncate.AtEnd
+	l.Parent = row
+	local btn = Instance.new("TextButton")
+	btn.AnchorPoint = Vector2.new(1, 0.5)
+	btn.Position = UDim2.new(1, 0, 0.5, 0)
+	btn.Size = UDim2.fromOffset(50, 24)
+	btn.BorderSizePixel = 0
+	btn.AutoButtonColor = false
+	btn.Text = ""
+	btn.Parent = row
+	local cor = Instance.new("UICorner")
+	cor.CornerRadius = UDim.new(1, 0)
+	cor.Parent = btn
+	local dot = Instance.new("Frame")
+	dot.AnchorPoint = Vector2.new(0, 0.5)
+	dot.Size = UDim2.fromOffset(18, 18)
+	dot.BorderSizePixel = 0
+	dot.BackgroundColor3 = Color3.new(1, 1, 1)
+	dot.Parent = btn
+	local dc = Instance.new("UICorner")
+	dc.CornerRadius = UDim.new(1, 0)
+	dc.Parent = dot
+
+	local state = default and true or false
+	local function refresh()
+		if state then
+			btn.BackgroundColor3 = Color3.fromRGB(78, 172, 96)
+			dot.Position = UDim2.new(1, -20, 0.5, 0)
+			l.TextColor3 = Color3.fromRGB(226, 255, 232)
+		else
+			btn.BackgroundColor3 = Color3.fromRGB(64, 48, 88)
+			dot.Position = UDim2.new(0, 2, 0.5, 0)
+			l.TextColor3 = Color3.fromRGB(150, 140, 170)
+		end
+	end
+	local lastFlip = 0
+	local function flip()
+		if os.clock() - lastFlip < 0.35 then
+			return
+		end
+		lastFlip = os.clock()
+		state = not state
+		refresh()
+		if type(cb) == "function" then
+			task.spawn(cb, state)
+		end
+	end
+	btn.MouseButton1Click:Connect(flip)
+	btn.Activated:Connect(flip)
+	refresh()
+	return row
+end
+
+local function uiInputRow(label, desc, cb)
+	uiOrder = uiOrder + 1
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, 0, 0, 82)
+	row.BackgroundTransparency = 1
+	row.LayoutOrder = uiOrder
+	row.Parent = uiContent
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.new(1, 0, 0, 20)
+	l.BackgroundTransparency = 1
+	l.Text = label
+	l.Font = Enum.Font.GothamBold
+	l.TextSize = 12
+	l.TextColor3 = Color3.fromRGB(220, 208, 240)
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.Parent = row
+	local box = Instance.new("TextBox")
+	box.Position = UDim2.fromOffset(0, 24)
+	box.Size = UDim2.new(1, -74, 0, 34)
+	box.BackgroundColor3 = Color3.fromRGB(34, 26, 52)
+	box.BorderSizePixel = 0
+	box.Font = Enum.Font.Gotham
+	box.TextSize = 12
+	box.TextColor3 = Color3.fromRGB(235, 228, 250)
+	box.PlaceholderText = desc or "输入名字"
+	box.PlaceholderColor3 = Color3.fromRGB(120, 110, 145)
+	box.Text = ""
+	box.ClearTextOnFocus = false
+	box.TextXAlignment = Enum.TextXAlignment.Left
+	box.Parent = row
+	local bc = Instance.new("UICorner")
+	bc.CornerRadius = UDim.new(0, 8)
+	bc.Parent = box
+	local go = Instance.new("TextButton")
+	go.AnchorPoint = Vector2.new(1, 0)
+	go.Position = UDim2.new(1, 0, 0, 24)
+	go.Size = UDim2.fromOffset(66, 34)
+	go.BackgroundColor3 = Color3.fromRGB(120, 66, 210)
+	go.BorderSizePixel = 0
+	go.Font = Enum.Font.GothamBold
+	go.TextSize = 12
+	go.TextColor3 = Color3.new(1, 1, 1)
+	go.Text = "执行"
+	go.AutoButtonColor = false
+	go.Parent = row
+	local gc = Instance.new("UICorner")
+	gc.CornerRadius = UDim.new(0, 8)
+	gc.Parent = go
+	local function run()
+		local text = box.Text
+		if type(cb) == "function" then
+			local ok, err = pcall(cb, text)
+			if not ok then
+				warn("[BudgieHub] " .. tostring(err))
+			end
+		end
+	end
+	go.MouseButton1Click:Connect(run)
+	return row
+end
+
+local function uiDropdown(label, options, cb)
+	uiOrder = uiOrder + 1
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, 0, 0, 34)
+	row.BackgroundTransparency = 1
+	row.LayoutOrder = uiOrder
+	row.Parent = uiContent
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.new(1, -110, 1, 0)
+	l.BackgroundTransparency = 1
+	l.Text = label
+	l.Font = Enum.Font.Gotham
+	l.TextSize = 12
+	l.TextColor3 = Color3.fromRGB(220, 208, 240)
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.TextTruncate = Enum.TextTruncate.AtEnd
+	l.Parent = row
+	local btn = Instance.new("TextButton")
+	btn.AnchorPoint = Vector2.new(1, 0.5)
+	btn.Position = UDim2.new(1, 0, 0.5, 0)
+	btn.Size = UDim2.fromOffset(100, 26)
+	btn.BackgroundColor3 = Color3.fromRGB(58, 42, 92)
+	btn.BorderSizePixel = 0
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 11
+	btn.TextColor3 = Color3.fromRGB(238, 228, 255)
+	btn.AutoButtonColor = false
+	btn.Text = "选择 ▾"
+	btn.Parent = row
+	local cor = Instance.new("UICorner")
+	cor.CornerRadius = UDim.new(0, 7)
+	cor.Parent = btn
+
+	btn.MouseButton1Click:Connect(function()
+		if not uiOverlay then
+			return
+		end
+		for _, child in ipairs(uiOverlayList:GetChildren()) do
+			if child:IsA("TextButton") then
+				child:Destroy()
+			end
+		end
+		uiOverlayTitle.Text = label
+		for i, option in ipairs(options) do
+			local item = Instance.new("TextButton")
+			item.Size = UDim2.new(1, 0, 0, 34)
+			item.BackgroundColor3 = Color3.fromRGB(40, 31, 60)
+			item.BorderSizePixel = 0
+			item.Font = Enum.Font.Gotham
+			item.TextSize = 12
+			item.TextColor3 = Color3.fromRGB(232, 224, 248)
+			item.AutoButtonColor = false
+			item.Text = tostring(option)
+			item.LayoutOrder = i
+			item.Parent = uiOverlayList
+			local ic = Instance.new("UICorner")
+			ic.CornerRadius = UDim.new(0, 7)
+			ic.Parent = item
+			item.MouseButton1Click:Connect(function()
+				btn.Text = tostring(option)
+				uiOverlay.Visible = false
+				if type(cb) == "function" then
+					local ok, err = pcall(cb, option)
+					if not ok then
+						warn("[BudgieHub] " .. tostring(err))
+					end
+				end
+			end)
+		end
+		uiOverlayList.CanvasPosition = Vector2.zero
+		uiOverlay.Visible = true
+	end)
+	return row
+end
+
+local DrRayLibrary = {}
+
+function DrRayLibrary:Load(title, theme)
+	uiBuild(title)
+	return { Close = function() end }
+end
+
+function DrRayLibrary.newTab(name, icon)
+	uiBuild("Budgie Hub")
+	local tab = {}
+	function tab.newButton(label, desc, cb)
+		uiButton(label, desc, cb)
+	end
+	function tab.newToggle(label, desc, default, cb)
+		uiToggle(label, default, cb)
+	end
+	function tab.newInput(label, desc, cb)
+		uiInputRow(label, desc, cb)
+	end
+	function tab.newDropdown(label, desc, options, cb)
+		uiDropdown(label, options, cb)
+	end
+	function tab.newLabel(text)
+		uiSection(text)
+	end
+	function tab.newSection(text)
+		uiSection(text)
+	end
+	return tab
+end
+
+genv = getgenv and getgenv() or _G
+genv.__budgie_ui_unload = function()
+	if uiGui then
+		pcall(function()
+			uiGui:Destroy()
+		end)
+		uiGui = nil
+	end
+	genv.__budgie_ui_unload = nil
+end
+
+-- 真正创建窗口与分类（原来这行被替换掉了，导致 tab 是 nil，脚本在第一句就崩）
+local window = DrRayLibrary:Load("Budgie Hub | SCP Games and SCP Monsters", "Default")
+local tab = DrRayLibrary.newTab("Main", "rbxassetid://1129583422")
+
+
+local specIndex
+local cum = game.Players.LocalPlayer.Backpack.ChildAdded:Connect(function(inst)
+   if inst:IsA("Tool") and inst.Name == "Glock" and inst:FindFirstChild("HandgunScript") then
+      specIndex = getupvalue(getsenv(inst.HandgunScript).OnFire, 14)
+   end
+end)
+-- With love from ADSKer❤️🦜
+
+local function isnetworkowner(part)
+   return (part.ReceiveAge == 0 and gethiddenproperty(part, "NetworkIsSleeping") == false)
+end
+
+local getcustomasset = getcustomasset or getsynasset
+local isfolder = isfolder
+local isfile = isfile
+local writefile = writefile
+local makefolder = makefolder
+
+if not isfolder("BHU") then
+   makefolder("BHU")
+   
+   if not isfile("BHU/Budgie_Sounds") then
+      task.spawn(function()
+         writefile("BHU/Budgie_Sounds", game:HttpGet("https://github.com/ADSKerOffical/BHU2Project/raw/refs/heads/main/The%20chirping%20of%20a%20budgie.mp3"))
+      end)
+   end
+end
+
+local glockTool
+local function getGlockInstanceFromAny()
+   if game.Players.LocalPlayer.Backpack:FindFirstChild("Glock") or game.Players.LocalPlayer.Character:FindFirstChild("Glock") then
+      specIndex = getupvalue(getsenv((game.Players.LocalPlayer.Backpack:FindFirstChild("Glock") or game.Players.LocalPlayer.Character:FindFirstChild("Glock")).HandgunScript).OnFire, 14)
+      return (game.Players.LocalPlayer.Backpack:FindFirstChild("Glock") or game.Players.LocalPlayer.Character:FindFirstChild("Glock"))
+   end
+   for _, player in next, game.Players:GetPlayers() do
+      if player.Character and player.Character:FindFirstChildOfClass("Tool") and player.Character:FindFirstChildOfClass("Tool").Name == "Glock" and player.Character:FindFirstChildOfClass("Tool"):FindFirstChild("Event") then
+          specIndex = getupvalue(getsenv(player.Character.Glock.HandgunScript).OnFire, 14)
+          return player.Character:FindFirstChildOfClass("Tool")
+      end
+      if player:FindFirstChild("Backpack") and player.Backpack:FindFirstChild("Glock") and player.Backpack.Glock:FindFirstChild("Event") then
+          specIndex = getupvalue(getsenv(player.Backpack.Glock.HandgunScript).OnFire, 14)
+          return player.Backpack.Glock
+      end
+   end
+end
+
+local receiv
+local function getReceiverRE()
+   for _, rem in next, game:GetDescendants() do
+      if rem:IsA("RemoteEvent") and rem.Name == "Receiver" and rem.Parent:IsA("Tool") then
+         return rem
+      end
+   end
+end
+
+tab.newButton("Get glock", "You get a Glock for further functions", function()
+    if not (game.Players.LocalPlayer.Character:FindFirstChild("Glock") or game.Players.LocalPlayer.Backpack:FindFirstChild("Glock")) then
+       local pos = game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame
+       for _, part in next, game.Workspace.Room:GetChildren() do
+          if part:IsA("BasePart") and part:FindFirstChildOfClass("ProximityPrompt") and part.ProximityPrompt.ActionText == "Glock" then
+             game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame = part.CFrame
+               repeat task.wait()
+                game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame = part.CFrame
+                fireproximityprompt(part.ProximityPrompt, 0)
+            until game.Players.LocalPlayer.Backpack:FindFirstChild("Glock")
+          end
+       end
+       game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame = pos
+     else 
+        local tool = game.Players.LocalPlayer.Character:FindFirstChild("Glock") or game.Players.LocalPlayer.Backpack:FindFirstChild("Glock")
+        tool.Parent = game.Players.LocalPlayer.Character
+    end 
+end)
+
+tab.newButton("Get Shotgun", "It will be needed for most functions", function()
+    if not (game.Players.LocalPlayer.Character:FindFirstChild("Shotgun") or game.Players.LocalPlayer.Backpack:FindFirstChild("Shotgun")) then
+       local pos = game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame
+       for _, part in next, game.Workspace.Room:GetChildren() do
+          if part:IsA("BasePart") and part:FindFirstChildOfClass("ProximityPrompt") and part.ProximityPrompt.ActionText == "Shotgun" then
+            game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame = part.CFrame
+            repeat task.wait()
+              game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame = part.CFrame
+              fireproximityprompt(part.ProximityPrompt, 0)
+           until game.Players.LocalPlayer.Backpack:FindFirstChild("Shotgun")
+         end
+       end
+       game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame = pos
+     else 
+        local tool = game.Players.LocalPlayer.Character:FindFirstChild("Shotgun") or game.Players.LocalPlayer.Backpack:FindFirstChild("Shotgun")
+        tool.Parent = game.Players.LocalPlayer.Character
+    end 
+end)
+
+tab.newButton("Kill all", "You kill all players with a glock", function()
+    if glockTool == nil or not glockTool:FindFirstChild("Event") then
+        glockTool = getGlockInstanceFromAny()
+    end
+    local tool = game.Players.LocalPlayer.Backpack:FindFirstChild("Glock") or game.Players.LocalPlayer.Character:FindFirstChild("Glock") or glockTool
+   
+   for _, plr in next, game.Players:GetPlayers() do
+  if plr ~= game.Players.LocalPlayer and plr.UserId ~= 4636830533 and workspace:FindFirstChild(plr.Name) and plr.Character:FindFirstChildOfClass("Humanoid") then
+    for _ = 1, 5 do tool.Event:FireServer(plr.Character.Humanoid, "Glock", specIndex) end
+  end
+end
+end)
+
+tab.newButton("Modify glock", "Glock shoots without reloading, without the need for ammo and increased damage, thanks to which you can kill players", function()
+    if game.Players.LocalPlayer.Backpack:FindFirstChild("Glock") then
+      game.Players.LocalPlayer.Backpack:FindFirstChild("Glock").Parent = game.Players.LocalPlayer.Character
+    end
+    
+    game.Players.LocalPlayer.Character.Glock.ToolTip = "Glock modification󠁢󠁹󠀠󠁁󠁄󠁓󠁋󠁥󠁲"
+    setconstant(getsenv(game.Players.LocalPlayer.Character.Glock.HandgunScript).OnFire, 48, 0)
+    setconstant(getsenv(game.Players.LocalPlayer.Character.Glock.HandgunScript).OnFire, 44, 0) 
+    -- I had to spend a long time looking for this shit
+
+    game.Players.LocalPlayer.Character.Glock.Activated:Connect(function()
+      for _ = 1, 20 do
+        game.Players.LocalPlayer.Character.Glock.Event:FireServer(game.Players.LocalPlayer:GetMouse().Target.Parent:IsA("Model") and game.Players.LocalPlayer:GetMouse().Target.Parent:FindFirstChildOfClass("Humanoid"), "Glock", getupvalue(getsenv(game.Players.LocalPlayer.Character.Glock.HandgunScript).OnFire, 14))
+      end
+    end)
+end)
+
+tab.newButton("Get all badges", "Get all badges ._.", function()
+    for _, part in next, workspace.Badge:GetChildren() do
+        firetouchinterest(game.Players.LocalPlayer.Character:WaitForChild("HumanoidRootPart", 3600), part, 0)
+    end
+end)
+
+local uniforms = {}
+pcall(function()
+for _, inst in next, game.Workspace.UniformNew:GetChildren() do table.insert(uniforms, inst.Name) end
+for _, inst in next, game.Workspace.Uniform:GetChildren() do table.insert(uniforms, inst.Name) end
+for index, name in next, uniforms do
+   uniforms[index] = string.gsub(name, "(%l)(%u)", "%1 %2")
+end
+end)
+
+tab.newDropdown("Wear uniform", "Try on the new suit", uniforms, function(ancd)
+    local realname = ancd:gsub(" ", "")
+    local uniform = game.Workspace.UniformNew:FindFirstChild(realname) or game.Workspace.Uniform:FindFirstChild(realname)
+    local pos = game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame
+    local team = game.Players.LocalPlayer.Team.Name
+    
+    repeat task.wait()
+       game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame = uniform.ClickPart.CFrame
+       fireproximityprompt(uniform.ClickPart.ProximityPrompt, 0)
+    until game.Players.LocalPlayer.Team.Name ~= team
+    game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame = pos
+end)
+
+local victim 
+tab.newInput("Kill player", "Kill the player by his name or display name", function(text)
+    if glockTool == nil or not glockTool:FindFirstChild("Event") then
+      glockTool = getGlockInstanceFromAny()
+    end
+
+    for _, player in next, game.Players:GetPlayers() do
+      if (string.find(player.Name:lower(), text:lower()) or string.find(player.DisplayName:lower(), text:lower())) and player ~= game.Players.LocalPlayer and player.UserId ~= 4636830533 then
+        victim = player
+        hum = player.Character:WaitForChild("Humanoid")
+        for _ = 1, 20 do
+          glockTool.Event:FireServer(hum, "Glock", specIndex)
+        end
+        break
+      end
+    end
+end)
+
+tab.newToggle("Loop kill player", "Cyclical killing of a player (the one you last killed using the 'Kill player' button). AND KEEP A GLOCK ON YOU", false, function(toggel)
+   andb = toggel
+   while andb and task.wait() do
+      if victim then
+         local hum = victim.Character:WaitForChild("Humanoid")
+         if hum and hum.Health > 0 and not hum.Parent:FindFirstChildOfClass("ForceField") then
+            if glockTool == nil or not glockTool:FindFirstChild("Event") then
+               glockTool = getGlockInstanceFromAny()
+            end
+            if glockTool then
+               glockTool.Event:FireServer(hum, "Glock", specIndex)
+            end
+         end
+      end
+   end
+end)
+
+tab.newButton("Godmode", "You can\'t be killed, but at least one player needs to have a Shotgun. Sometimes it may reset", function()
+   for _, rem in next, game:GetDescendants() do
+      if rem:IsA("RemoteEvent") and rem.Name == "Receiver" and rem.Parent:IsA("Tool") then
+         rem:FireServer("Damage", game.Players.LocalPlayer.Character.Humanoid, 0/0)
+         receiv = rem
+         break
+      end
+   end
+end)
+
+tab.newInput("Heal player", "Restoring all health of player", function(text)
+   for _, player in next, game.Players:GetPlayers() do
+      if string.find(player.Name:lower(), text) or string.find(player.DisplayName:lower(), text) then
+         if receiv == nil then
+            receiv = getReceiverRE()
+         end
+         receiv:FireServer("Damage", player.Character:WaitForChild("Humanoid"), -math.huge)
+         break
+      end
+   end
+end)
+
+tab.newToggle("Loop godmode", "If you want to get the year mod cyclically", false, function(togge)
+   uehe = togge
+   while uehe and task.wait() do
+      if game.Players.LocalPlayer.Character and game.Players.LocalPlayer.Character:FindFirstChildOfClass("Humanoid") then
+         if not (game.Players.LocalPlayer.Character.Humanoid.Health ~= game.Players.LocalPlayer.Character.Humanoid.Health) then
+            if receiv == nil then 
+               receiv = getReceiverRE()
+            end
+            receiv:FireServer("Damage", game.Players.LocalPlayer.Character.Humanoid, 0/0)
+         end
+      end
+   end 
+end)
+
+
+tab.newLabel("Special tools")
+
+tab.newButton("The core of suffering", "You god...", function()
+    if glockTool == nil or not glockTool:FindFirstChild("Event") then
+       glockTool = getGlockInstanceFromAny()
+    end
+    
+    local tool = Instance.new("Tool", game.Players.LocalPlayer:WaitForChild("Backpack"))
+    tool.Name = "The core of suffering󠁢󠁹󠀠󠁁󠁄󠁓󠁋󠁥󠁲󠀠󠀺󠀩"
+    
+    task.spawn(function()
+       local letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+       repeat task.wait()
+          if tool.Parent == game.Players.LocalPlayer.Character then
+            local str1 = {}
+            local str2 = {}
+            for ism = 1, 60 do
+               local index = math.random(1, #letters)
+               local word = letters:sub(index, index)
+               if ism <= 30 then
+                  table.insert(str1, word)
+               else
+                  table.insert(str2, word)
+               end
+             end
+             tool.ToolTip = table.concat(str1) .. " TRUE CORE OF SUFFERING " .. table.concat(str2)
+          end
+       until not tool or tool.Parent == nil
+    end)
+
+    local handle = Instance.new("Part", tool)
+    handle.Name = "Handle"
+    handle.Size = Vector3.new(1.5, 1.5, 1.5)
+    handle.BrickColor = BrickColor.new(Color3.new(0.1, 0, 0.1))
+    handle.Shape = "Ball"
+    handle.Material = "Neon"
+    
+    local wooh = Instance.new("Sound", handle)
+    wooh.SoundId = "rbxassetid://5768708188"
+    wooh.Volume = 0.5
+
+    local pitch = Instance.new("PitchShiftSoundEffect", wooh)
+    pitch.Priority = 1000
+    pitch.Octave = 0.7
+    
+    local distkoe = Instance.new("DistortionSoundEffect", wooh)
+    distkoe.Priority = 1000
+    distkoe.Level = 100
+    
+    handle.Touched:Connect(function(hit)
+       if hit.Parent:FindFirstChildOfClass("Humanoid") then
+          local humanoid = hit.Parent:FindFirstChildOfClass("Humanoid")
+          for _ = 1, 5 do
+             glockTool.Event:FireServer(humanoid, "Glock", specIndex)
+          end
+          wooh:Play()
+          
+          if isnetworkowner(humanoid.RootPart) then
+             humanoid.RootPart.AssemblyLinearVelocity = Vector3.zero
+          end
+       elseif not hit.Parent:FindFirstChildOfClass("Humanoid") and hit.Anchored == false and isnetworkowner(hit) then
+           hit.AssemblyLinearVelocity = Vector3.zero
+       end
+    end)
+    
+    local screenGui = Instance.new("ScreenGui", game.CoreGui)
+    screenGui.Name = "The souls will soon break free and destroy everything"
+    screenGui.ResetOnSpawn = false
+    screenGui.Enabled = false
+    
+    tool.Destroying:Connect(function()
+       if screenGui then
+          screenGui:Destroy()
+       end
+    end)
+    
+    local Button = Instance.new("TextButton")
+    Button.Name = "Wawa"
+    Button.Size = UDim2.new(0.05, 0.05, 0.05, 5)
+    Button.Position = UDim2.new(0.76, 0, 0.6, 0)
+    Button.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+    Button.TextColor3 = Color3.fromRGB(255, 255, 255)
+    Button.TextScaled = true
+    Button.Text = "A wave of true madness"
+    Button.Parent = screenGui
+    
+    local cooldown = 0
+    Button.MouseButton1Click:Connect(function()
+       if tick() - cooldown >= 10 then
+          cooldown = tick()
+          sphere = handle:Clone()
+          sphere:ClearAllChildren()
+          sphere.Parent = workspace
+          sphere.Anchored = true
+          game.Debris:AddItem(sphere, 10)
+          
+          sphere.Touched:Connect(function(hit)
+             if hit.Parent:FindFirstChildOfClass("Humanoid") and hit.Parent:FindFirstChildOfClass("Humanoid").Health > 0 and not hit:IsDescendantOf(game.Players.LocalPlayer.Character) then
+                local humanoid = hit.Parent:FindFirstChildOfClass("Humanoid")
+                glockTool.Event:FireServer(humanoid, "Glock", specIndex)
+             end
+          end)
+          
+          task.spawn(function()
+          repeat task.wait()
+             local humanoids = {}
+for _, part in next, workspace:GetPartBoundsInRadius(sphere.Position, sphere.Size.X / 1.35) do
+    if part.Parent:IsA("Model") and part.Parent:FindFirstChildOfClass("Humanoid") and not part:IsDescendantOf(game.Players.LocalPlayer.Character) then
+      if not table.find(humanoids, part.Parent:FindFirstChildOfClass("Humanoid")) then
+        table.insert(humanoids, part.Parent:FindFirstChildOfClass("Humanoid"))
+      end
+    end
+  end
+
+for _, humanoid in next, humanoids do
+     glockTool.Event:FireServer(humanoid, "Glock", specIndex)
+end
+   until not sphere or sphere.Parent == nil 
+          end)
+          
+          game:GetService("TweenService"):Create(sphere, TweenInfo.new(10, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 0, false, 0), {
+             Size = Vector3.new(200, 200, 200)
+          }):Play()
+          
+          task.delay(8, function()
+             if sphere then
+                game:GetService("TweenService"):Create(sphere, TweenInfo.new(1.5, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, 0, false, 0), {
+                   Transparency = 1
+                }):Play()
+             end
+          end)
+          
+          local sound = Instance.new("Sound", sphere)
+          sound.SoundId = "http://www.roblox.com/asset/?id=11984351"
+          sound.Volume = 0.4
+          sound.PlaybackSpeed = 0.5
+          sound:Play()
+          game.Debris:AddItem(sound, 6)
+          
+          for _ = 1, 3 do
+             local distor = Instance.new("DistortionSoundEffect", sound)
+             distor.Level = 1
+             distor.Priority = 1000
+          end
+       end
+    end)
+
+    local loop = Instance.new("Sound", handle)
+    loop.SoundId = "rbxassetid://112878221721234"
+    loop.Looped = true
+
+    local core = Instance.new("Attachment", handle)
+
+    local particle = Instance.new("ParticleEmitter", core)
+    particle.Texture = "rbxassetid://85956657392054"
+    particle.Size = NumberSequence.new(1.1, 1.1)
+    particle.Speed = NumberRange.new(0, 0)
+    particle.LockedToPart = true
+    particle.Color = ColorSequence.new(Color3.new(0, 0, 0), Color3.new(0, 0, 0))
+    particle.RotSpeed = NumberRange.new(-360, 360)
+    particle.Lifetime = NumberRange.new(0.05, 0.05)
+    particle.Shape = "Sphere"
+    particle.Rate = 35
+    
+    tool.Activated:Connect(function()
+        if glockTool == nil or not glockTool:FindFirstChild("Event") then
+           glockTool = getGlockInstanceFromAny()
+        end
+        
+        game.Players.LocalPlayer.SimulationRadius = math.huge
+        local pos = game.Players.LocalPlayer:GetMouse().Hit
+        local target = game.Players.LocalPlayer:GetMouse().Target
+
+        if target and target.Parent:IsA("Model") and target.Parent:FindFirstChildOfClass("Humanoid") then
+           local humanoid = target.Parent:FindFirstChildOfClass("Humanoid")
+           for _ = 1, 250 do
+               glockTool.Event:FireServer(humanoid, "Glock", specIndex)
+           end
+           
+           if not game.Players:GetPlayerFromCharacter(humanoid.Parent) and humanoid.Health <= 0 then
+              game.Players.LocalPlayer.SimulationRadius = math.huge
+              if isnetworkowner(humanoid.RootPart) then
+                 for _, part in next, humanoid.Parent:GetDescendants() do
+                    if part:IsA("BasePart") then
+                       part.AssemblyLinearVelocity = Vector3.zero
+                       part.AssemblyAngularVelocity = Vector3.zero
+                    end
+                 end
+              end
+           end
+        elseif target and target.Anchored == false and not (target.Parent:IsA("Model") and target.Parent:FindFirstChildOfClass("Humanoid")) and isnetworkowner(target) then
+           target.AssemblyLinearVelocity = Vector3.zero
+           target.AssemblyAngularVelocity = Vector3.zero
+        end
+        
+        local by = Instance.new("Sound", handle)
+        by.SoundId = "rbxassetid://126117582247178"
+        by.Volume= 0.3
+        by:Play()
+        game.Debris:AddItem(by, 5)
+        
+        local ADSKer = Instance.new("Part", workspace)
+        ADSKer.Anchored = true
+        ADSKer.CanCollide = false
+        ADSKer.CanTouch = false
+        ADSKer.CanQuery = false
+        ADSKer.Transparency = 1
+        ADSKer.Position = handle.Position
+        ADSKer.Size = Vector3.new(1, 1, (handle.Position - pos.Position).Magnitude)
+        ADSKer.CFrame = CFrame.lookAt(handle.Position, pos.Position) * CFrame.new(0, 0, -(handle.Position - pos.Position).Magnitude / 2)
+        game.Debris:AddItem(ADSKer, 5)
+        
+        local orbs = Instance.new("ParticleEmitter", ADSKer)
+        orbs.Name = "Effect󠁢󠁹󠀠󠁁󠁄󠁓󠁋󠁥󠁲"
+        orbs.Enabled = false
+        orbs.Lifetime = NumberRange.new(0.5, 0.5)
+        orbs.Speed = NumberRange.new(0, 0)
+        orbs.Texture = particle.Texture
+        orbs.Color = particle.Color
+        orbs.Size = NumberSequence.new(0, 1)
+        orbs.RotSpeed = NumberRange.new(-360, 360)
+        orbs.Transparency = NumberSequence.new(0, 1)
+        orbs.Shape = "Sphere"
+        orbs:Emit((handle.Position - pos.Position).Magnitude * 2)
+        game.Debris:AddItem(orbs, 3)
+    end)
+    
+    -- it's my telegram. Please write to me, im alone
+    -- Oh well, no one will find these Easter eggs, and no one cares
+    
+    tool.Equipped:Connect(function()
+      loop.Playing = true
+      screenGui.Enabled = true
+         tool.Unequipped:Wait()
+      loop.Playing = false
+      screenGui.Enabled = false
+    end)
+end)
+
+tab.newButton("Budgie", "Oh my little budgie. Destroy everyone with my budgie", function()
+   local tool = Instance.new("Tool", game.Players.LocalPlayer.Backpack)
+   tool.Name = "Budgie"
+   tool.ToolTip = "Obey the budgie󠁢󠁵󠁤󠁧󠁩󠁥󠀠󠁨󠁵󠁢"
+   tool.Grip = CFrame.Angles(0, math.rad(90), 0)
+   tool.RequiresHandle = false
+
+   local handle = Instance.new("Part", tool)
+   handle.Name = "Handle"
+
+local mesh = Instance.new("SpecialMesh", handle)
+mesh.MeshId = "rbxassetid://110778604682195"
+mesh.TextureId = "rbxassetid://82966045250136"
+mesh.Scale = Vector3.new(1, 1, 1)
+
+tool.Activated:Connect(function()
+   local budgie = handle:Clone()
+   budgie.CanCollide = true
+   budgie.CustomPhysicalProperties = PhysicalProperties.new(100, 0, 1, 1, 1)
+   budgie.Velocity = game.Players.LocalPlayer:GetMouse().Hit.LookVector * 300
+   budgie.Parent = workspace
+   game.Debris:AddItem(budgie, 10)
+   
+   budgie.Touched:Connect(function(part)
+      if not part:IsDescendantOf(game.Players.LocalPlayer.Character) and part.Parent:FindFirstChildOfClass("Humanoid") then
+         local humanoid = part.Parent:FindFirstChildOfClass("Humanoid")
+         if glockTool == nil or not glockTool:FindFirstChild("Event") then
+            glockTool = getGlockInstanceFromAny()
+         end
+         for _ = 1, 50 do glockTool.Event:FireServer(humanoid, "Glock", specIndex) end
+      elseif not part:IsDescendantOf(game.Players.LocalPlayer.Character) and not part.Parent:FindFirstChildOfClass("Humanoid") then
+      end
+   end)
+   
+      local sound = Instance.new("Sound", budgie)
+      sound.SoundId = getcustomasset("BHU/Budgie_Sounds")
+      sound.Volume = 1
+      sound.Looped = true
+      sound:Play()
+   end)
+end)
+
+tab.newButton("Blue Cancer", "Imagine that there\'s a very cool description here", function()
+   local tool = Instance.new("Tool", game.Players.LocalPlayer.Backpack)
+tool.Name = "Blue Cancer"
+tool.ToolTip = "It claps very loudly"
+tool.Grip = CFrame.Angles(math.rad(0), math.rad(0), math.rad(0))
+tool.GripPos = Vector3.new(0, 0, 0)
+tool:SetAttribute("Awakened", fasle)
+
+local mainpart = Instance.new("Part")
+mainpart.Transparency = 0
+mainpart.Name = "Handle"
+mainpart.Size = Vector3.zero
+mainpart.Parent = tool
+
+local arm1p = Instance.new("Part")
+arm1p.Size = Vector3.new(1, 1, 1)
+arm1p.CanCollide = false
+arm1p.Parent = mainpart
+
+local arm2p = Instance.new("Part")
+arm2p.Size = Vector3.new(1, 1, 1)
+arm2p.CanCollide = false
+arm2p.Parent = mainpart
+
+local headp = Instance.new("Part")
+headp.Size = Vector3.new(1, 1, 1)
+headp.Parent = mainpart
+
+local arm1 = Instance.new("SpecialMesh")
+arm1.MeshId = "rbxassetid://13200088262"
+arm1.TextureId = "rbxassetid://13200088371"
+arm1.Scale = Vector3.new(0.6, 0.6, 0.6)
+arm1.Parent = arm1p
+
+local arm2 = arm1:Clone()
+arm2.Parent = arm2p
+
+local head = Instance.new("SpecialMesh")
+head.MeshId = "rbxassetid://13200081913"
+head.TextureId = "rbxassetid://13200082055"
+head.Scale = Vector3.new(0.7, 0.7, 0.7)
+head.Parent = headp
+
+local armjoint1 = Instance.new("Weld")
+armjoint1.Part0 = mainpart
+armjoint1.Part1 = arm1p
+armjoint1.C0 = CFrame.new(-1, 0, -0.3) * CFrame.Angles(math.rad(0), math.rad(0), math.rad(0))
+armjoint1.Parent = mainpart
+
+local armjoint2 = Instance.new("Weld")
+armjoint2.Part0 = mainpart
+armjoint2.Part1 = arm2p
+armjoint2.C0 = CFrame.new(1, 0, -0.3) * CFrame.Angles(math.rad(0), math.rad(0), math.rad(180))
+armjoint2.Parent = mainpart
+
+local headjoint = Instance.new("Weld")
+headjoint.Part0 = mainpart
+headjoint.Part1 = headp
+headjoint.C0 = CFrame.new(0, 0, 0)
+headjoint.Parent = mainpart
+
+local lastPressTime = 0
+tool.Activated:Connect(function()
+  local currentTime = tick()
+            if currentTime - lastPressTime >= 1 then
+                lastPressTime = currentTime 
+local owner = tool.Parent
+local handle = mainpart
+
+local sound = Instance.new("Sound")
+sound.SoundId = "rbxassetid://119332409093320"
+sound.Volume = 5
+sound.PlaybackSpeed = 0.9
+sound.Looped = false
+sound.Parent = handle
+sound:Play()
+game.Debris:AddItem(sound, 5)
+
+local pitch = Instance.new("PitchShiftSoundEffect")
+pitch.Octave = 0.7
+pitch.Priority = math.huge
+pitch.Parent = sound
+
+local shockwave = Instance.new("Part")
+shockwave.CFrame = handle.CFrame
+shockwave.Size = Vector3.zero
+shockwave.Material = "SmoothPlastic"
+shockwave.Color = Color3.new(1, 1, 1)
+shockwave.Anchored = true
+shockwave.CanCollide = false
+shockwave.Parent = workspace
+game.Debris:AddItem(shockwave, 4)
+
+local modelsw = Instance.new("SpecialMesh")
+modelsw.Scale = Vector3.new(1, 1, 1)
+modelsw.MeshId = "rbxassetid://173770780"
+modelsw.Parent = shockwave
+
+local partTweenn2 = game:GetService("TweenService"):Create(shockwave, TweenInfo.new(0.7, Enum.EasingStyle.Quad), {
+        Transparency = 1
+    })
+    partTweenn2:Play()
+    
+local partTweenn2 = game:GetService("TweenService"):Create(modelsw, TweenInfo.new(0.7, Enum.EasingStyle.Quad), {
+        Scale = Vector3.new(120, 1, 120)
+    })
+    partTweenn2:Play()
+
+ local humanoids = {}
+for _, part in next, workspace:GetPartBoundsInRadius(handle.Position, 40) do
+    if part.Parent:IsA("Model") and part.Parent:FindFirstChildOfClass("Humanoid") and not part:IsDescendantOf(owner) then
+      if not table.find(humanoids, part.Parent:FindFirstChildOfClass("Humanoid")) then
+        table.insert(humanoids, part.Parent:FindFirstChildOfClass("Humanoid"))
+      end
+    end
+  end
+
+for _, humanoid in next, humanoids do 
+  if glockTool == nil or not glockTool:FindFirstChild("Event") then
+     glockTool = getGlockInstanceFromAny()
+  end
+  for _ = 1, 250 do
+     glockTool.Event:FireServer(humanoid, "Glock", specIndex)
+  end
+end
+            end
+end)
+
+repeat task.wait(wait()) until tool.Parent == game.Players.LocalPlayer.Character
+    local sound = Instance.new("Sound")
+    sound.SoundId = "rbxassetid://2261507666"
+    sound.Volume = 2
+    sound.PlaybackSpeed = 1
+    sound.Looped = false
+    sound.Parent = mainpart
+    sound:Play()
+    game.Debris:AddItem(sound, 6)
+end)
+
+tab.newButton("Janora", "JANORA", function()
+  local tool = Instance.new("Tool", game.Players.LocalPlayer.Backpack)
+tool.Name = "Jarona"
+tool.ToolTip = "JARONA"
+tool.RequiresHandle = false
+tool:SetAttribute("Jarona_Act", false)
+
+    local screenGui = Instance.new("ScreenGui", game.CoreGui)
+    screenGui.Name = "Jaronas"
+    screenGui.ResetOnSpawn = false
+    screenGui.Enabled = false
+    
+    tool.Destroying:Connect(function()
+       if screenGui then
+          screenGui:Destroy()
+       end
+    end)
+    
+    local Button = Instance.new("TextButton")
+    Button.Name = "Cumalaka"
+    Button.Size = UDim2.new(0.05, 0.05, 0.05, 5)
+    Button.Position = UDim2.new(0.76, 0, 0.6, 0)
+    Button.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+    Button.TextColor3 = Color3.fromRGB(255, 255, 255)
+    Button.TextScaled = true
+    Button.Text = "Jarona Rush"
+    Button.Parent = screenGui
+    
+    local cooldown = 0
+    Button.MouseButton1Click:Connect(function()
+       if tick() - cooldown >= 2 then
+          cooldown = tick()
+local bv = Instance.new("BodyVelocity", game.Players.LocalPlayer.Character.HumanoidRootPart)
+bv.P = math.huge
+bv.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+bv.Velocity = game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame.LookVector * 200
+game.Debris:AddItem(bv, 1)
+
+local sound = Instance.new("Sound", game.Players.LocalPlayer.Character.HumanoidRootPart)
+sound.SoundId = "rbxassetid://138210320"
+sound.Volume = 4
+game.Debris:AddItem(sound, 1.5)
+
+for _, part in next, game.Players.LocalPlayer.Character:GetChildren() do
+   if part:IsA("BasePart") then
+      task.spawn(function()
+      part.CustomPhysicalProperties = PhysicalProperties.new(99, 1, 1, 1, 1)
+      local con = part.Touched:Connect(function(hit)
+         if not hit:IsDescendantOf(game.Players.LocalPlayer.Character) and hit.Parent:FindFirstChildOfClass("Humanoid") then
+            local humanoid = hit.Parent:FindFirstChildOfClass("Humanoid")
+            if glockTool == nil or not glockTool:FindFirstChild("Event") then
+               glockTool = getGlockInstanceFromAny()
+            end
+            glockTool.Event:FireServer(humanoid, "Glock", specIndex)
+            sound:Play()
+         end
+      end)
+      repeat wait() until bv.Parent == nil or not bv
+         part:ResetPropertyToDefault("CustomPhysicalProperties")
+         if con then con:Disconnect() end
+      end)
+   end
+end
+
+game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame *= CFrame.Angles(math.rad(0), 0, math.rad(180))
+repeat task.wait()
+   game.Players.LocalPlayer.Character.HumanoidRootPart.AssemblyAngularVelocity = Vector3.new(400, 400, 400)
+   game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame *= CFrame.Angles(math.rad(math.random(-360, 360)), math.rad(math.random(-360, 360)), math.rad(math.random(-360, 360)))
+until not bv or bv == nil or bv.Parent == nil
+for _, part in next, game.Players.LocalPlayer.Character:GetChildren() do
+    if part:IsA("BasePart") then
+       part.AssemblyAngularVelocity = Vector3.zero
+       part.AssemblyLinearVelocity = Vector3.zero
+    end
+ end
+game.Players.LocalPlayer.Character.Humanoid:ChangeState("GettingUp")
+      end
+  end)
+  
+  local Button2 = Button:Clone()
+  Button2.Position = UDim2.new(0.82, 0, 0.6, 0)
+  Button2.Text = "Get up"
+  Button2.Parent = screenGui
+  Button2:SetAttribute("Enabled", false)
+  
+  Button2.MouseButton1Click:Connect(function()
+     game.Players.LocalPlayer.Character.Humanoid:ChangeState("GettingUp")
+  end)
+
+tool.Activated:Connect(function()
+   game.Players.LocalPlayer.Character.Humanoid:ChangeState("FallingDown")
+   game.Players.LocalPlayer.Character.HumanoidRootPart.AssemblyLinearVelocity += game.Players.LocalPlayer.Character.HumanoidRootPart.CFrame.LookVector * 300
+   
+   local jaronas = {"92391018541866", "126883165922492", "116285593175641", "139878098626794"}
+   if not tool:GetAttribute("Jarona_Act") == true then
+      local sound = Instance.new("Sound", game.Players.LocalPlayer.Character.HumanoidRootPart)
+      sound.SoundId = "rbxassetid://" .. jaronas[math.random(1, 4)]
+      sound.Volume = 1
+      sound:Play()
+      game.Debris:AddItem(sound, 5)
+   end
+   
+   local sound = Instance.new("Sound", game.Players.LocalPlayer.Character.HumanoidRootPart)
+   sound.SoundId = "rbxassetid://138210320"
+   sound.Volume = 5
+   sound.PlaybackSpeed = 1
+   sound.Looped = false
+   game.Debris:AddItem(sound, 5)
+   
+   for _, part in next, game.Players.LocalPlayer.Character:GetChildren() do
+      if part:IsA("BasePart") then
+         task.spawn(function()
+            if not tool:GetAttribute("Jarona_Act") == true then
+               part.CustomPhysicalProperties = PhysicalProperties.new(99, 1, 1, 1, 1)
+               local con = part.Touched:Connect(function(par)
+                  if not par:IsDescendantOf(game.Players.LocalPlayer.Character) and par.Parent:FindFirstChildOfClass("Humanoid") then
+                     local humanoid = par.Parent:FindFirstChildOfClass("Humanoid")
+                     sound:Play()
+                     if Button2:GetAttribute("Enabled") then
+                        game.Players.LocalPlayer.Character.HumanoidRootPart.AssemblyLinearVelocity = (humanoid.RootPart.Position - game.Players.LocalPlayer.Character.HumanoidRootPart.Position).Unit * -250
+                     end
+                     if glockTool == nil or not glockTool:FindFirstChild("Event") then
+                        glockTool = getGlockInstanceFromAny()
+                     end
+                     for _ = 1, 10 do glockTool.Event:FireServer(humanoid, "Glock", specIndex) end
+                  end
+               end)
+                  repeat task.wait(wait()) until game.Players.LocalPlayer.Character.Humanoid:GetState() ~= Enum.HumanoidStateType.FallingDown
+               part:ResetPropertyToDefault("CustomPhysicalProperties")
+               if con then con:Disconnect() end
+               tool:SetAttribute("Jarona_Act", false)
+            end
+         end)
+      end
+   end
+   tool:SetAttribute("Jarona_Act", true)
+end)
+
+   local Button3 = Button2:Clone()
+   Button3.Text = "Knockback after hit"
+   Button3.Position = UDim2.new(0.88, 0, 0.6, 0)
+   Button3.BackgroundColor3 = Color3.new(1, 0, 0)
+   Button3.Parent = screenGui
+   
+   Button3.MouseButton1Click:Connect(function()
+      Button2:SetAttribute("Enabled", not Button2:GetAttribute("Enabled"))
+      Button3.BackgroundColor3 = if Button2:GetAttribute("Enabled") then Color3.new(0, 0.8, 0) else Color3.new(1, 0, 0)
+   end)
+
+    tool.Equipped:Connect(function()
+       screenGui.Enabled = true
+         tool.Unequipped:Wait()
+       screenGui.Enabled = false
+    end)
+end)
+
+tab.newButton("Blessing", "Free blessing of God\'s power (Budgie Hub)", function()
+   local tool = Instance.new("Tool", game.Players.LocalPlayer.Backpack)
+tool.Name = "Blessing"
+tool.ToolTip = "Bless (heal) anyone you press, even the entity"
+tool.RequiresHandle = false
+
+local screenGui = Instance.new("ScreenGui", game.CoreGui)
+screenGui.Enabled = false
+screenGui.ResetOnSpawn = false
+
+tool.Destroying:Connect(function()
+   if screenGui then
+      screenGui:Destroy()
+   end
+end)
+
+tool.Equipped:Connect(function()
+   screenGui.Enabled = true 
+     tool.Unequipped:Wait()
+   screenGui.Enabled = false
+end)
+
+local Button = Instance.new("TextButton")
+    Button.Name = "Wkiw"
+    Button.Size = UDim2.new(0.05, 0.05, 0.05, 5)
+    Button.Position = UDim2.new(0.76, 0, 0.6, 0)
+    Button.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+    Button.TextColor3 = Color3.fromRGB(255, 255, 255)
+    Button.TextScaled = true
+    Button.Text = "Blessing Wave"
+    Button.Parent = screenGui
+    
+    Button.MouseButton1Click:Connect(function()
+       local sound = Instance.new("Sound", game.Players.LocalPlayer.Character.HumanoidRootPart)
+sound.SoundId = "rbxassetid://127416781"
+sound.Name = "Blessing"
+sound.Volume = 1.5
+sound.PlaybackSpeed = 0.8
+sound:Play()
+game.Debris:AddItem(sound, 5)
+
+if receiv == nil then
+   receiv = getReceiverRE()
+end
+
+local greenball = Instance.new("Part", workspace)
+greenball.Size = Vector3.zero
+greenball.Anchored = true
+greenball.Material = "Neon"
+greenball.Position = game.Players.LocalPlayer.Character.HumanoidRootPart.Position
+greenball.Color = Color3.new(1, 1, 1)
+greenball.CanCollide = false
+greenball.CanQuery = false
+greenball.CanTouch = false
+greenball.Shape = "Ball"
+game.Debris:AddItem(greenball, 10)
+
+local particle = Instance.new("ParticleEmitter", greenball)
+particle.Enabled = false
+particle.Texture = "rbxassetid://16291625893"
+particle.Speed = NumberRange.new(20, 70)
+particle.Size = NumberSequence.new(1, 1)
+particle.Transparency = NumberSequence.new(0, 1)
+particle.Lifetime = NumberRange.new(3.5, 3.5)
+particle.SpreadAngle = Vector2.new(-360, 360)
+particle.Shape = "Sphere"
+particle:Emit(350)
+game.Debris:AddItem(particle, 4)
+
+local partTweenn2 = game:GetService("TweenService"):Create(greenball, TweenInfo.new(0.5, Enum.EasingStyle.Sine), {
+    Transparency = 1,
+    Size = Vector3.new(100, 100, 100),
+    Color = Color3.new(0, 0, 0)
+ })
+partTweenn2:Play()
+
+local humanoids = {}
+for _, part in next, workspace:GetPartBoundsInRadius(game.Players.LocalPlayer.Character.HumanoidRootPart.Position, 80) do
+    if part.Parent:IsA("Model") and part.Parent:FindFirstChildOfClass("Humanoid") then
+      if not table.find(humanoids, part.Parent:FindFirstChildOfClass("Humanoid")) then
+        table.insert(humanoids, part.Parent:FindFirstChildOfClass("Humanoid"))
+      end
+    end
+  end
+
+for _, humanoid in next, humanoids do
+  receiv:FireServer("Damage", humanoid, -humanoid.MaxHealth)
+end
+    end)
+
+tool.Activated:Connect(function()
+   local target = game.Players.LocalPlayer:GetMouse().Target
+   if target and target.Parent:FindFirstChildOfClass("Humanoid") then
+      local humanoid = target.Parent:FindFirstChildOfClass("Humanoid")
+      if receiv == nil then
+         receiv = getReceiverRE()
+      end
+      receiv:FireServer("Damage", humanoid, -humanoid.MaxHealth)
+      
+        local light = Instance.new("PointLight", humanoid.RootPart)
+        light.Range = 10
+        light.Brightness = 1.5
+        light.Color = Color3.new(0, 1, 0)
+        game.Debris:AddItem(light, 4)
+        
+        local particle = Instance.new("ParticleEmitter", humanoid.RootPart)
+        particle.Enabled = false
+        particle.Texture = "rbxassetid://85956657392054"
+        particle.Speed = NumberRange.new(3, 3)
+        particle.Size = NumberSequence.new(1, 1)
+        particle.Color = ColorSequence.new(Color3.new(0, 0.8, 0), Color3.new(0, 0.8, 0))
+        particle.Transparency = NumberSequence.new(0, 1)
+        particle.Lifetime = NumberRange.new(1, 1)
+        particle.SpreadAngle = Vector2.new(-360, 360)
+        particle.Shape = "Sphere"
+        particle:Emit(50)
+        game.Debris:AddItem(particle, 10)
+        
+        task.delay(1, function()
+           local partTweenn2 = game:GetService("TweenService"):Create(light, TweenInfo.new(1, Enum.EasingStyle.Sine), {
+                 Range = 0
+              })
+           partTweenn2:Play()
+         end)
+         
+        local sound = Instance.new("Sound", humanoid.RootPart)
+        sound.SoundId = "rbxassetid://3473563090"
+        sound.Volume = 1
+        sound.PlaybackSpeed = 1
+        sound:Play()
+        game.Debris:AddItem(sound, 8)
+   end
+end)
+end)
+
+tab.newButton("Extinction", "You can change people\'s destinies with just a snap of your fingers (improvisation)", function()
+  local tool = Instance.new("Tool", game.Players.LocalPlayer.Backpack)
+tool.Name = "Extinction"
+tool.ToolTip = "With a snap of my fingers, I can destroy anyone I want"
+tool.RequiresHandle = false
+
+tool.Activated:Connect(function()
+    local target = game.Players.LocalPlayer:GetMouse().Target
+    if target and target.Parent:FindFirstChildOfClass("Humanoid") then
+       local humanoid = target.Parent:FindFirstChildOfClass("Humanoid")
+       if receiv == nil then 
+          receiv = getReceiverRE()
+       end
+       receiv:FireServer("Damage", humanoid, math.huge)
+       
+        for _, part in next, humanoid.Parent:GetDescendants() do
+           if part:IsA("BasePart") then
+              part.Transparency = 1
+              part.CanCollide = false
+              part.CanQuery = false
+           end
+        end
+        
+        local sound = Instance.new("Sound", humanoid.RootPart)
+        sound.SoundId = "rbxassetid://106306557753297"
+        sound.Volume = 1
+        sound:Play()
+
+        local particle = Instance.new("ParticleEmitter", humanoid.RootPart)
+        particle.Enabled = false
+        particle.Texture = "rbxassetid://137278198363013"
+        particle.Speed = NumberRange.new(3, 3)
+        particle.Size = NumberSequence.new(1, 1)
+        particle.Transparency = NumberSequence.new(0, 1)
+        particle.Lifetime = NumberRange.new(2, 2)
+        particle.SpreadAngle = Vector2.new(-360, 360)
+        particle.Shape = "Sphere"
+        particle:Emit(25)
+        game.Debris:AddItem(particle, 10)
+    end
+end)
+end)
+
+--[[
+-- Easter egg
+local author = 
+]]--.. -- --  /  ...  ---  /  ..-.  ..-  -.-.  -.-  .  -..  /  ..-  .--.
