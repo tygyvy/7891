@@ -1,0 +1,2509 @@
+-- 骇客人生脚本 —— 悬浮分页 UI 版
+-- 界面复用用户提供的分页 UI 原代码（320x380 面板 / 顶部分类条 / 自绘开关滑条按钮）
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local Teams = game:GetService("Teams")
+local CollectionService = game:GetService("CollectionService")
+local TweenService = game:GetService("TweenService")
+local Debris = game:GetService("Debris")
+local UserInputService = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+
+-- 关闭整个界面（逻辑里的 cleanup 会调用它，具体实现写在 UI 拼好之后）
+local closeCustomUI = nil
+
+-- ===== 用户黑名单（源码中配置，不在 UI 显示）=====
+local BLOCKED_USERS = {
+	-- "PlayerName1",
+}
+
+do local myName = player.Name:lower() for _, blocked in ipairs(BLOCKED_USERS) do if myName == tostring(blocked):lower() then return end end end
+
+
+-- ===== 关闭之前遗留的旧 UI 实例，再启动新实例 =====
+local ENV = (getgenv and getgenv() or _G) local UI_SINGLETON_KEY = "DSH_WINDUI_SILENTFIRE_ACTIVE"
+
+local function findOldUIButtons() local roots = {} pcall(function() table.insert(roots, game:GetService("CoreGui")) end) pcall(function() local playerGui = player:FindFirstChild("PlayerGui") if playerGui then table.insert(roots, playerGui) end end) local buttons = {} for _, root in ipairs(roots) do for _, d in ipairs(root:GetDescendants()) do if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Text == "完全关闭脚本" then local node = d for _ = 1, 8 do node = node.Parent if not node then break end if node:IsA("GuiButton") then table.insert(buttons, node) break end end end end end return buttons end
+
+local oldButtons = findOldUIButtons() if #oldButtons > 0 then local previousState = nil pcall(function() if type(isfile) == "function" and type(readfile) == "function" and isfile("WhaleSupportUI_state.json") then previousState = readfile("WhaleSupportUI_state.json") end end) for _, button in ipairs(oldButtons) do pcall(function() if type(firesignal) == "function" then firesignal(button.MouseButton1Click) elseif type(getconnections) == "function" then for _, connection in ipairs(getconnections(button.MouseButton1Click)) do local fn = connection.Function or connection["function"] or connection.Callback if type(fn) == "function" then pcall(fn) end end end end) task.wait(0.25) end for _ = 1, 15 do if #findOldUIButtons() == 0 then break end task.wait(0.2) end task.wait(0.3) ENV[UI_SINGLETON_KEY] = nil if previousState and type(writefile) == "function" then pcall(writefile, "WhaleSupportUI_state.json", previousState) end end
+
+
+-- ===== 防重复实例（并发加载用）=====
+if ENV[UI_SINGLETON_KEY] then pcall(function() game:GetService("StarterGui"):SetCore("SendNotification", { Title = "骇客人生脚本", Text = "脚本正在加载，请稍候", Duration = 4, }) end) return end ENV[UI_SINGLETON_KEY] = true
+
+-- ===== 全局状态 =====
+local attackEnabled = false local attackFrequencyText = "2" local attackLoopToken = 0 local attackRange = 50 local visualRange = 5 local rangeIndicator = nil
+
+local ESP_ENABLED = false local ESP_LABELS = {} local ESP_RENDER_CONNECTION = nil
+
+local selectedTarget = nil local selectedLockTargetName = nil local TELEPORT_BEHIND_DISTANCE = 3
+
+
+-- 静默连发黑名单（只打选中目标）/白名单（不攻击选中玩家）
+local silentFocusName = nil local silentWhitelist = {} local silentDisplayToName = {} local silentListUpdating = false local SILENT_FOCUS_NONE = "不聚焦（自动选敌）"
+
+
+-- 锁人模块参数与状态
+local LOCK_DISTANCE = 2 local LOCK_HEIGHT = -5.5 local LOCK_INTERVAL = 0.024 local LOCK_RESPAWN_TIMEOUT = 0 local LOCK_ALL_SWITCH_TIMEOUT = 5 local LOCK_ALL_HP_CHECK_INTERVAL = 3
+-- 【新增】锁全服时，死亡后若在该时间窗口内再次死亡，则触发换队流程
+local RESPAWN_RE_DEATH_WINDOW = 10
+
+local lockOn = { enabled = false, target = nil, thread = nil, savedCFrame = nil, targetStartTime = nil, hpCheckStartTime = nil, hpCheckStartHp = nil,
+	-- 【新增】死亡/重生状态跟踪
+	lastDeathTime = nil, wasDead = false, pendingTeamSwitch = false, teamSwitchInProgress = false }
+
+local lockAll = { enabled = false }
+
+
+-- ===== 获取武器坐标 =====
+local WEAPON_LOCATIONS = { ["mp5"] = Vector3.new(813, 99, 2229.5), ["雷明顿870"] = Vector3.new(819.5, 99, 2229.5), ["m700（通行证）"] = Vector3.new(836, 99, 2229.5), ["m4a1（通行证）"] = Vector3.new(848, 99, 2229.5) } local WEAPON_TELEPORT_RETURN_DELAY = 0.5 local weaponTeleportToken = 0
+
+
+-- ===== ESP 缩放参数 =====
+local BASE_TEXT_SIZE = 0.12 local MAX_SCALE = 1.0 local MIN_SCALE = 0.4 local MAX_DISTANCE = 100
+
+
+-- WindUI 控件句柄
+local playerDropdown = nil local lockOnDropdown = nil local lockOnToggle = nil local lockAllToggle = nil local playerInfoParagraph = nil local weaponDropdown = nil local silentFocusDropdown = nil local silentWhitelistDropdown = nil
+
+
+-- ===== 攻击相关 =====
+local function getFrequency() local num = tonumber(attackFrequencyText) if num and num > 0 then return num end return 1 end
+
+local function getNearestPlayer(distance) local character = player.Character if not character then return nil end local rootPart = character:FindFirstChild("HumanoidRootPart") if not rootPart then return nil end
+
+local myPos = rootPart.Position
+local nearest = nil
+local shortest = distance + 1
+
+for _, otherPlayer in ipairs(Players:GetPlayers()) do
+    if otherPlayer == player then continue end
+    local otherName = otherPlayer.Name
+    if silentWhitelist[otherName] then continue end
+    if silentFocusName and otherName ~= silentFocusName then continue end
+    if otherPlayer.Team and player.Team and otherPlayer.Team == player.Team then continue end
+    local otherChar = otherPlayer.Character
+    if not otherChar then continue end
+    local otherRoot = otherChar:FindFirstChild("HumanoidRootPart")
+    if not otherRoot then continue end
+
+    local humanoid = otherChar:FindFirstChild("Humanoid")
+    if humanoid and humanoid.Health <= 0 then
+        continue
+    end
+
+    local dist = (otherRoot.Position - myPos).Magnitude
+    if dist <= distance and dist < shortest then
+        nearest = otherPlayer
+        shortest = dist
+    end
+end
+return nearest
+end
+
+local function doAction() local target = getNearestPlayer(attackRange) if target then local meleeEvent = ReplicatedStorage:FindFirstChild("meleeEvent") if meleeEvent then meleeEvent:FireServer(target, 1, 1) end end end
+
+local function createRangeIndicator() if rangeIndicator then rangeIndicator:Destroy() rangeIndicator = nil end local character = player.Character if not character then return end local rootPart = character:FindFirstChild("HumanoidRootPart") if not rootPart then return end local cylinder = Instance.new("Part") cylinder.Name = "RangeIndicator" cylinder.Shape = Enum.PartType.Cylinder cylinder.Size = Vector3.new(visualRange * 2, 0.5, visualRange * 2) cylinder.CFrame = rootPart.CFrame + Vector3.new(0, -0.25, 0) cylinder.Anchored = true cylinder.CanCollide = false cylinder.Transparency = 0.6 cylinder.Color = Color3.fromRGB(0, 255, 0) cylinder.Material = Enum.Material.ForceField cylinder.Parent = workspace rangeIndicator = cylinder return cylinder end
+
+local function updateRangeIndicator() if not rangeIndicator then return end local character = player.Character if not character then return end local rootPart = character:FindFirstChild("HumanoidRootPart") if not rootPart then return end rangeIndicator.CFrame = rootPart.CFrame + Vector3.new(0, -0.25, 0) end
+
+local function destroyRangeIndicator() if rangeIndicator then rangeIndicator:Destroy() rangeIndicator = nil end end
+
+local function setAttackEnabled(enabled) attackEnabled = enabled attackLoopToken += 1 local token = attackLoopToken
+
+if not enabled then
+    destroyRangeIndicator()
+    return
+end
+
+createRangeIndicator()
+doAction()
+
+task.spawn(function()
+    while attackEnabled and token == attackLoopToken do
+        local waitTime = 1 / getFrequency()
+        if waitTime < 0.01 then waitTime = 0.01 end
+        task.wait(waitTime)
+        if attackEnabled and token == attackLoopToken then
+            updateRangeIndicator()
+            doAction()
+        end
+    end
+end)
+end
+
+
+-- ===== 通知 =====
+local function notify(content, title)
+	pcall(function()
+		game:GetService("StarterGui"):SetCore("SendNotification", {
+			Title = tostring(title or "提示"),
+			Text = tostring(content),
+			Duration = 4,
+		})
+	end)
+	print("[提示] " .. tostring(title or "") .. " " .. tostring(content))
+end
+
+
+-- ===== 【新增】团队切换流程 =====
+local function performTeamSwitch() if lockOn.teamSwitchInProgress then return end lockOn.teamSwitchInProgress = true lockOn.pendingTeamSwitch = false
+
+notify("检测到短时间内再次死亡，暂停锁全服，开始切换队伍...", "锁全服")
+
+local success, err = pcall(function()
+    local remotes = ReplicatedStorage:WaitForChild("Remotes")
+    local requestTeamChange = remotes:WaitForChild("RequestTeamChange")
+
+    -- 先切换到 Neutral
+    local args1 = {
+        Teams:WaitForChild("Neutral"),
+        1
+    }
+    requestTeamChange:InvokeServer(unpack(args1))
+    task.wait(3)
+
+    -- 再切换到 Inmates
+    local args2 = {
+        Teams:WaitForChild("Inmates"),
+        1
+    }
+    requestTeamChange:InvokeServer(unpack(args2))
+end)
+
+if success then
+    notify("队伍切换完成，恢复锁全服传送", "锁全服")
+else
+    notify("队伍切换失败：" .. tostring(err), "锁全服")
+end
+
+lockOn.teamSwitchInProgress = false
+end
+
+
+-- ===== 获取武器传送 =====
+local function teleportToWeapon(weaponName) local targetPos = WEAPON_LOCATIONS[weaponName] if not targetPos then notify("未知武器：" .. tostring(weaponName), "获取武器") return end
+
+local char = player.Character
+local root = char and char:FindFirstChild("HumanoidRootPart")
+if not root then
+    notify("角色未就绪，无法传送到 " .. weaponName, "获取武器")
+    return
+end
+
+local savedCFrame = root.CFrame
+weaponTeleportToken += 1
+local token = weaponTeleportToken
+
+local targetCFrame = CFrame.new(targetPos) * savedCFrame.Rotation
+root.CFrame = targetCFrame
+
+local startTime = os.clock()
+local tpConn
+tpConn = RunService.RenderStepped:Connect(function()
+    if token ~= weaponTeleportToken then
+        if tpConn then tpConn:Disconnect() end
+        return
+    end
+    if os.clock() - startTime >= WEAPON_TELEPORT_RETURN_DELAY then
+        if tpConn then tpConn:Disconnect() end
+        return
+    end
+    local c = player.Character
+    local r = c and c:FindFirstChild("HumanoidRootPart")
+    if not r then
+        if tpConn then tpConn:Disconnect() end
+        return
+    end
+    r.CFrame = targetCFrame
+end)
+
+task.delay(WEAPON_TELEPORT_RETURN_DELAY, function()
+    if tpConn then tpConn:Disconnect() end
+    if token ~= weaponTeleportToken then return end
+    local c = player.Character
+    local r = c and c:FindFirstChild("HumanoidRootPart")
+    if not r then return end
+    r.CFrame = savedCFrame
+end)
+end
+
+
+-- ===== 传送相关 =====
+local function getBehindPosition(targetRoot) local backDir = -targetRoot.CFrame.LookVector return targetRoot.Position + backDir * TELEPORT_BEHIND_DISTANCE end
+
+local function teleportNearPlayer(targetPlayer) local targetChar = targetPlayer and targetPlayer.Character local targetRoot = targetChar and targetChar:FindFirstChild("HumanoidRootPart") if not targetRoot then return false end
+
+local myChar = player.Character
+local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+if not myRoot then return false end
+
+local newPos = getBehindPosition(targetRoot)
+myRoot.CFrame = CFrame.new(newPos)
+return true
+end
+
+local cameraRestoreToken = 0
+
+local function lockCameraToTarget(targetPlayer) local cam = workspace.CurrentCamera if not cam then return false end local targetChar = targetPlayer and targetPlayer.Character local targetHum = targetChar and targetChar:FindFirstChildOfClass("Humanoid") if targetHum and targetHum.Health > 0 then cam.CameraSubject = targetHum cameraRestoreToken += 1 return true end return false end
+
+local function restoreCameraToSelf() cameraRestoreToken += 1 local token = cameraRestoreToken
+
+local function apply()
+    local cam = workspace.CurrentCamera
+    if not cam then return false end
+    local myChar = player.Character
+    local myHum = myChar and myChar:FindFirstChildOfClass("Humanoid")
+    if not myHum then return false end
+    cam.CameraSubject = myHum
+    return true
+end
+
+if apply() then return end
+
+task.spawn(function()
+    for _ = 1, 80 do
+        if token ~= cameraRestoreToken then return end
+        if lockOn.enabled then return end
+        if apply() then return end
+        task.wait(0.05)
+    end
+end)
+end
+
+local function saveReturnPosition() local myChar = player.Character local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart") if myRoot then lockOn.savedCFrame = myRoot.CFrame end end
+
+local returnPosToken = 0
+
+local function restoreReturnPosition() if not lockOn.savedCFrame then return end returnPosToken += 1 local token = returnPosToken
+
+local function apply()
+    if not lockOn.savedCFrame then return true end
+    local myChar = player.Character
+    local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+    if not myRoot then return false end
+    myRoot.CFrame = lockOn.savedCFrame
+    lockOn.savedCFrame = nil
+    return true
+end
+
+if apply() then return end
+
+task.spawn(function()
+    for _ = 1, 80 do
+        if token ~= returnPosToken then return end
+        if lockOn.enabled then return end
+        if apply() then return end
+        task.wait(0.05)
+    end
+end)
+end
+
+
+-- ===== 锁人相关 =====
+local function findCrudeKnife() local backpack = player:FindFirstChild("Backpack") if backpack then local tool = backpack:FindFirstChild("Crude Knife") if tool and tool:IsA("Tool") then return tool, "backpack" end end local char = player.Character if char then local tool = char:FindFirstChild("Crude Knife") if tool and tool:IsA("Tool") then return tool, "character" end end return nil, nil end
+
+local function equipCrudeKnife(tool, where) if not tool or where ~= "backpack" then return end local char = player.Character local hum = char and char:FindFirstChildOfClass("Humanoid") if hum then hum:EquipTool(tool) end end
+
+local function getLockableTargetInfo(p) if not p or p.Parent ~= Players then return false, nil, nil end local char = p.Character local hum = char and char:FindFirstChildOfClass("Humanoid") local root = char and char:FindFirstChild("HumanoidRootPart") if not hum or not root or hum.Health <= 0 then return false, root, hum end return true, root, hum end
+
+local function resetHpCheck(p) local alive, _, hum = getLockableTargetInfo(p) lockOn.hpCheckStartTime = os.clock() lockOn.hpCheckStartHp = (alive and hum) and hum.Health or nil end
+
+local function pickNextLockTarget(exclude) local candidates = {} for _, p in ipairs(Players:GetPlayers()) do if p ~= player and p ~= exclude and p.Parent == Players then local alive = getLockableTargetInfo(p) if alive then table.insert(candidates, p) end end end if #candidates == 0 then return nil end return candidates[math.random(1, #candidates)] end
+
+local function switchLockTarget(newTarget) if not newTarget then return false end lockOn.target = newTarget lockOn.targetStartTime = os.clock() resetHpCheck(newTarget) lockCameraToTarget(newTarget) notify("锁全服：已切换到 " .. newTarget.Name, "锁全服") return true end
+
+local function finishLockOn(message) if message then notify(message, "锁人") end lockOn.enabled = false if lockOn.thread == coroutine.running() then lockOn.thread = nil end lockOn.target = nil lockOn.targetStartTime = nil lockOn.hpCheckStartTime = nil lockOn.hpCheckStartHp = nil lockOn.lastDeathTime = nil lockOn.wasDead = false lockOn.pendingTeamSwitch = false lockAll.enabled = false restoreCameraToSelf() restoreReturnPosition() setAttackEnabled(false) if lockOnToggle then lockOnToggle:Set(false) end if lockAllToggle then lockAllToggle:Set(false) end end
+
+local function lockLoop(targetPlayer) local waitingRespawn = false local waitTicks = 0 local maxWaitTicks = nil if LOCK_RESPAWN_TIMEOUT > 0 then maxWaitTicks = math.max(1, math.floor(LOCK_RESPAWN_TIMEOUT / LOCK_INTERVAL)) end
+
+while lockOn.enabled do
+    local t = lockOn.target
+
+    if lockAll.enabled then
+        local alive = getLockableTargetInfo(t)
+        if not alive then
+            local nextTarget = pickNextLockTarget(t)
+            if nextTarget and nextTarget ~= t then
+                switchLockTarget(nextTarget)
+                t = nextTarget
+                waitingRespawn = false
+                waitTicks = 0
+            end
+        else
+            if lockOn.hpCheckStartTime and (os.clock() - lockOn.hpCheckStartTime) >= LOCK_ALL_HP_CHECK_INTERVAL then
+                local _, _, hum = getLockableTargetInfo(t)
+                if hum and lockOn.hpCheckStartHp and hum.Health >= lockOn.hpCheckStartHp then
+                    local nextTarget = pickNextLockTarget(t)
+                    if nextTarget and nextTarget ~= t then
+                        switchLockTarget(nextTarget)
+                        t = nextTarget
+                        waitingRespawn = false
+                        waitTicks = 0
+                    else
+                        resetHpCheck(t)
+                    end
+                else
+                    resetHpCheck(t)
+                end
+            end
+
+            if lockOn.targetStartTime and (os.clock() - lockOn.targetStartTime) >= LOCK_ALL_SWITCH_TIMEOUT then
+                local nextTarget = pickNextLockTarget(t)
+                if nextTarget and nextTarget ~= t then
+                    switchLockTarget(nextTarget)
+                    t = nextTarget
+                    waitingRespawn = false
+                    waitTicks = 0
+                else
+                    lockOn.targetStartTime = os.clock()
+                end
+            end
+        end
+    end
+
+    if not t or not t.Parent or t.Parent ~= Players then
+        if lockAll.enabled then
+            finishLockOn("全服已没有可锁定的玩家，锁全服已停止，正在返回原位置")
+        else
+            finishLockOn("锁人目标已离场，正在返回原位置")
+        end
+        return
+    end
+
+    local targetAlive, targetRoot, targetHum = getLockableTargetInfo(t)
+
+    local myChar = player.Character
+    local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+    local myHum = myChar and myChar:FindFirstChildOfClass("Humanoid")
+
+    -- 【新增】死亡/重生检测与换队触发（仅锁全服时）
+    if lockAll.enabled then
+        if myHum then
+            if myHum.Health <= 0 then
+                -- 自己正在死亡
+                if not lockOn.wasDead then
+                    lockOn.wasDead = true
+                    -- 如果上次死亡后短时间内又死，标记需要换队
+                    if lockOn.lastDeathTime and (os.clock() - lockOn.lastDeathTime) <= RESPAWN_RE_DEATH_WINDOW then
+                        lockOn.pendingTeamSwitch = true
+                        notify("检测到重生后短时间内再次死亡，准备切换队伍", "锁全服")
+                    end
+                    lockOn.lastDeathTime = os.clock()
+                end
+            else
+                -- 自己存活：如果之前是死亡状态，说明刚重生
+                if lockOn.wasDead then
+                    lockOn.wasDead = false
+                end
+            end
+        end
+
+        -- 如果标记了需要换队，且当前没有在进行换队，就暂停循环传送并执行换队
+        if lockOn.pendingTeamSwitch and not lockOn.teamSwitchInProgress then
+            -- 暂停传送，执行换队
+            performTeamSwitch()
+            -- 换队完成后，重置血量检查基准和目标计时，继续循环
+            resetHpCheck(t)
+            lockOn.targetStartTime = os.clock()
+            -- 跳过本次循环的传送部分（因为换队可能改变了角色/位置）
+            task.wait(0.2)
+            continue
+        end
+    end
+
+    if myHum and myHum.Sit then
+        myHum.Sit = false
+        myHum.Jump = true
+    end
+
+    if targetAlive then
+        if waitingRespawn then
+            waitingRespawn = false
+            waitTicks = 0
+            lockOn.targetStartTime = os.clock()
+            resetHpCheck(t)
+            notify("目标已重生，镜头已移回目标，继续锁人", "锁人")
+        end
+
+        local cam = workspace.CurrentCamera
+        if cam and cam.CameraSubject ~= targetHum then
+            lockCameraToTarget(t)
+        end
+
+        if myRoot then
+            local angle = math.rad(math.random(0, 360))
+            local offset = Vector3.new(math.cos(angle) * LOCK_DISTANCE, LOCK_HEIGHT, math.sin(angle) * LOCK_DISTANCE)
+            myRoot.CFrame = CFrame.new(targetRoot.Position + offset)
+        end
+    else
+        if targetRoot and myRoot then
+            local angle = math.rad(math.random(0, 360))
+            local offset = Vector3.new(math.cos(angle) * LOCK_DISTANCE, LOCK_HEIGHT, math.sin(angle) * LOCK_DISTANCE)
+            myRoot.CFrame = CFrame.new(targetRoot.Position + offset)
+        end
+
+        if not waitingRespawn then
+            waitingRespawn = true
+            waitTicks = 0
+            restoreCameraToSelf()
+            if lockAll.enabled then
+                notify("已无其他存活玩家，锁全服继续传送并等待目标重生", "锁全服")
+            else
+                notify("目标已死亡，锁人保持开启，继续传送并等待其重生", "锁人")
+            end
+        end
+
+        waitTicks += 1
+        if maxWaitTicks and waitTicks >= maxWaitTicks then
+            finishLockOn("目标长时间未重生，锁人已停止，正在返回原位置")
+            return
+        end
+    end
+
+    task.wait(LOCK_INTERVAL)
+end
+end
+
+local function startLockOn(targetPlayer) if lockOn.enabled then return true end
+
+local tool, where = findCrudeKnife()
+if tool then
+    equipCrudeKnife(tool, where)
+else
+    notify("未检测到 Crude Knife，已跳过拿刀，仍继续锁人传送", "锁人")
+end
+
+saveReturnPosition()
+setAttackEnabled(true)
+lockCameraToTarget(targetPlayer)
+
+lockOn.target = targetPlayer
+lockOn.targetStartTime = os.clock()
+resetHpCheck(targetPlayer)
+lockOn.enabled = true
+-- 重置死亡跟踪状态
+lockOn.lastDeathTime = nil
+lockOn.wasDead = false
+lockOn.pendingTeamSwitch = false
+lockOn.teamSwitchInProgress = false
+lockOn.thread = task.spawn(lockLoop, targetPlayer)
+return true
+end
+
+local function stopLockOn() if not lockOn.enabled and not lockOn.thread then return end lockOn.enabled = false if lockOn.thread then task.cancel(lockOn.thread) lockOn.thread = nil end finishLockOn(nil) if lockOnToggle then lockOnToggle:Set(false) end end
+
+
+-- ===== 锁全服 =====
+local function startLockAll() if lockOn.enabled then lockAll.enabled = true lockOn.targetStartTime = os.clock() resetHpCheck(lockOn.target) if lockOnToggle then lockOnToggle:Set(true) end local cur = lockOn.target notify("锁全服已开启，当前目标：" .. (cur and cur.Name or "无"), "锁全服") return true end
+
+local first = pickNextLockTarget()
+if not first then
+    notify("服务器里没有其他存活的玩家，锁全服无法开启", "锁全服")
+    return false
+end
+
+local ok = startLockOn(first)
+if ok then
+    lockAll.enabled = true
+    if lockOnToggle then
+        lockOnToggle:Set(true)
+    end
+    notify("锁全服已开启，当前目标：" .. first.Name, "锁全服")
+end
+return ok
+end
+
+local function stopLockAll() lockAll.enabled = false if lockAllToggle then lockAllToggle:Set(false) end end
+
+local function findPlayerByName(name) local target = Players:FindFirstChild(name) if target and target:IsA("Player") then return target end return nil end
+
+local function getPlayerOptions() local options = {} for _, p in ipairs(Players:GetPlayers()) do if p ~= player then table.insert(options, p.Name) end end table.sort(options) return options end
+
+local function getTeamLabelCn(team) if not team then return "无队伍" end local teamName = team.Name if teamName == "Guards" then return "警察" elseif teamName == "Criminals" then return "罪犯" elseif teamName == "Inmates" then return "囚犯" elseif teamName == "Neutral" then return "中立" end return teamName end
+
+local function buildSilentListOptions() local options = {} silentDisplayToName = {} for _, p in ipairs(Players:GetPlayers()) do if p ~= player then local display = p.Name .. " | " .. getTeamLabelCn(p.Team) table.insert(options, display) silentDisplayToName[display] = p.Name end end table.sort(options) return options end
+
+local function buildSilentFocusOptions() local options = buildSilentListOptions() table.insert(options, 1, SILENT_FOCUS_NONE) return options end
+
+local function firstSelectedDisplay(value) if type(value) == "table" then return value[1] end return value end
+
+local function selectedDisplayToName(value) local display = firstSelectedDisplay(value) if type(display) == "string" then return silentDisplayToName[display] end return nil end
+
+local function selectedDisplaysToNameSet(value) local set = {} if type(value) == "table" then for _, display in ipairs(value) do if type(display) == "string" then local name = silentDisplayToName[display] if name then set[name] = true end end end elseif type(value) == "string" then local name = silentDisplayToName[value] if name then set[name] = true end end return set end
+
+local function currentSilentFocusSelection() if not silentFocusName then return SILENT_FOCUS_NONE end local target = findPlayerByName(silentFocusName) if not target then return SILENT_FOCUS_NONE end return target.Name .. " | " .. getTeamLabelCn(target.Team) end
+
+local function currentSilentWhitelistSelections() local displays = {} for name in pairs(silentWhitelist) do local target = findPlayerByName(name) if target then table.insert(displays, target.Name .. " | " .. getTeamLabelCn(target.Team)) end end table.sort(displays) return displays end
+
+local function pruneSilentSelections()
+	if silentFocusName and not findPlayerByName(silentFocusName) then
+		silentFocusName = nil
+	end
+	for name in pairs(silentWhitelist) do
+		if not findPlayerByName(name) then
+			silentWhitelist[name] = nil
+		end
+	end
+	if selectedLockTargetName and not findPlayerByName(selectedLockTargetName) then
+		selectedLockTargetName = nil
+	end
+	if lockOn.target and not findPlayerByName(lockOn.target.Name) then
+		lockOn.target = nil
+	end
+end
+
+local function getSelectedLockTarget() if selectedLockTargetName then return findPlayerByName(selectedLockTargetName) end return nil end
+
+local function selectTargetPlayer(targetPlayer) selectedTarget = targetPlayer teleportNearPlayer(targetPlayer) end
+
+
+-- ===== ESP 相关 =====
+local function clearAllESP() if ESP_RENDER_CONNECTION then ESP_RENDER_CONNECTION:Disconnect() ESP_RENDER_CONNECTION = nil end for _, bg in pairs(ESP_LABELS) do if bg then bg:Destroy() end end ESP_LABELS = {} end
+
+local function getTeamColor(targetPlayer) local char = targetPlayer.Character local hum = char and char:FindFirstChildOfClass("Humanoid") if hum and hum.Health / hum.MaxHealth <= 0.3 then return Color3.new(1, 0.2, 0.2) end
+
+local team = targetPlayer.Team
+if not team then
+    return Color3.new(1, 1, 1)
+end
+local teamName = team.Name:lower()
+if teamName == "guards" then
+    return Color3.fromRGB(0, 140, 255)
+elseif teamName == "inmates" then
+    return Color3.fromRGB(255, 140, 0)
+elseif teamName == "criminals" then
+    return Color3.fromRGB(255, 40, 40)
+end
+return Color3.new(1, 1, 1)
+end
+
+local function createOrUpdateESPLabel(targetPlayer) local labelData = ESP_LABELS[targetPlayer.UserId] local char = targetPlayer.Character if not char then if labelData then labelData:Destroy() ESP_LABELS[targetPlayer.UserId] = nil end return end local hrp = char:FindFirstChild("HumanoidRootPart") local hum = char:FindFirstChildOfClass("Humanoid") if not hrp or not hum then if labelData then labelData:Destroy() ESP_LABELS[targetPlayer.UserId] = nil end return end
+
+if labelData and labelData.Parent ~= hrp then
+    labelData:Destroy()
+    ESP_LABELS[targetPlayer.UserId] = nil
+    labelData = nil
+end
+
+local myChar = player.Character
+local myHrp = myChar and myChar:FindFirstChild("HumanoidRootPart")
+if not myHrp then return end
+
+local dist = (hrp.Position - myHrp.Position).Magnitude
+local hpPercent = math.floor((hum.Health / hum.MaxHealth) * 100)
+local displayText = string.format("%s | %d%%", targetPlayer.Name, hpPercent)
+
+if not labelData then
+    local bg = Instance.new("BillboardGui")
+    bg.Size = UDim2.new(4, 0, 2, 0)
+    bg.AlwaysOnTop = true
+    bg.StudsOffset = Vector3.new(0, 3, 0)
+    bg.Parent = hrp
+
+    local textLabel = Instance.new("TextLabel")
+    textLabel.Size = UDim2.new(1, 0, 1, 0)
+    textLabel.BackgroundTransparency = 1
+    textLabel.TextColor3 = Color3.new(1, 1, 1)
+    textLabel.TextScaled = false
+    textLabel.Font = Enum.Font.GothamBold
+    textLabel.Name = "ESPText"
+    textLabel.Parent = bg
+
+    ESP_LABELS[targetPlayer.UserId] = bg
+    labelData = bg
+end
+
+local textObj = labelData:FindFirstChild("ESPText")
+if not textObj then return end
+textObj.Text = displayText
+textObj.TextColor3 = getTeamColor(targetPlayer)
+
+local scaleFactor
+if dist >= MAX_DISTANCE then
+    scaleFactor = MAX_SCALE
+else
+    local t = dist / MAX_DISTANCE
+    scaleFactor = MIN_SCALE + t * (MAX_SCALE - MIN_SCALE)
+end
+
+textObj.TextSize = BASE_TEXT_SIZE / scaleFactor * 100
+end
+
+local function startESPRender() if ESP_RENDER_CONNECTION then ESP_RENDER_CONNECTION:Disconnect() ESP_RENDER_CONNECTION = nil end ESP_RENDER_CONNECTION = RunService.RenderStepped:Connect(function() if not ESP_ENABLED then return end for _, p in ipairs(Players:GetPlayers()) do if p ~= player then createOrUpdateESPLabel(p) end end end) end
+
+local function setESPEnabled(enabled) ESP_ENABLED = enabled if enabled then startESPRender() else clearAllESP() end end
+
+
+-- ===== 玩家血量信息 =====
+local function buildPlayerInfoContent() local lines = {} for _, p in ipairs(Players:GetPlayers()) do local hpPercent = 0 local char = p.Character if char then local hum = char:FindFirstChildOfClass("Humanoid") if hum then hpPercent = math.floor((hum.Health / hum.MaxHealth) * 100) end end table.insert(lines, string.format("%s | %d%%", p.Name, hpPercent)) end if #lines == 0 then return "当前没有玩家。" end return table.concat(lines, "\n") end
+
+
+-- ===== 静默连发（独立模块） =====
+local SILENT_FIRE_INTERVAL = 0.05 local SILENT_MAX_DISTANCE = 1500 local SILENT_TARGET_NAMES = { "Head", "UpperTorso", "Torso", "HumanoidRootPart", "LowerTorso" } local silentFireEnabled = false local silentTracerEnabled = false local silentFireToken = 0 local silentRayParams = RaycastParams.new() silentRayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+local function silentGetChar(plr) local char = plr.Character if not char then return nil end local hum = char:FindFirstChildOfClass("Humanoid") if not hum or hum.Health <= 0 then return nil end return char end
+
+local function silentOriginPos() local char = player.Character if char then local head = char:FindFirstChild("Head") if head and head:IsA("BasePart") then return head.Position end local hrp = char:FindFirstChild("HumanoidRootPart") if hrp and hrp:IsA("BasePart") then return hrp.Position end end local cam = workspace.CurrentCamera if cam then return cam.CFrame.Position end return Vector3.new(0, 0, 0) end
+
+local function silentIsTaser(tool) return tool ~= nil and (tool:GetAttribute("Behavior") == "Taser" or tool.Name == "Taser") end
+
+
+-- 枪：Inmate 仅 Hostile=true；Criminals、Guards 都可打 -- Taser：Inmate 仅 Trespassing=true（可逮捕/手铐标识）；Criminals 可电 -- 始终排除同队，Neutral 不攻击
+local function silentTargetAllowed(plr, char, tool) if not plr.Team or not char then return false end if player.Team and plr.Team == player.Team then return false end local team = plr.Team.Name if silentIsTaser(tool) then if team == "Inmates" then return char:GetAttribute("Trespassing") == true elseif team == "Criminals" then return true end return false else if team == "Inmates" then return char:GetAttribute("Hostile") == true elseif team == "Criminals" or team == "Guards" then return true end return false end end
+
+local function silentGetHeldGun() local char = player.Character if not char then return nil end local tool = char:FindFirstChildOfClass("Tool") if not tool then return nil end if tool:GetAttribute("ToolType") ~= "Gun" then return nil end return tool end
+
+local function silentDistanceLimit(tool) local limit = SILENT_MAX_DISTANCE local range = tool and tool:GetAttribute("Range") if type(range) == "number" and range > 0 and range < limit then limit = range end return limit end
+
+local function silentGetTargetHit(from, plr) local char = silentGetChar(plr) if not char then return nil end local candidates = {} for _, name in ipairs(SILENT_TARGET_NAMES) do local part = char:FindFirstChild(name) if part and part:IsA("BasePart") then table.insert(candidates, part) end end silentRayParams.FilterDescendantsInstances = { player.Character } for _, target in ipairs(candidates) do local dir = target.Position - from if dir.Magnitude > 0.1 then local ok, result = pcall(function() return workspace:Raycast(from, dir, silentRayParams) end) if ok and result and result.Instance and result.Instance:IsDescendantOf(char) then return result.Instance, result.Position end end end return nil end
+
+local function silentGetTargetPart(plr) local char = silentGetChar(plr) if not char then return nil end for _, name in ipairs(SILENT_TARGET_NAMES) do local part = char:FindFirstChild(name) if part and part:IsA("BasePart") then return part end end return nil end
+
+local function silentCreateTracer(startPos, endPos, tool) if not silentTracerEnabled or not endPos then return end local muzzle = tool and tool:FindFirstChild("Muzzle") if muzzle and muzzle:IsA("BasePart") then startPos = muzzle.Position end local delta = endPos - startPos local length = delta.Magnitude if length < 0.2 then return end
+
+local part = Instance.new("Part")
+part.Name = "DSH_Tracer"
+part.Anchored = true
+part.CanCollide = false
+part.CanTouch = false
+part.CanQuery = false
+part.Massless = true
+part.Material = Enum.Material.Neon
+part.Color = Color3.fromRGB(255, 255, 255)
+part.Transparency = 0.05
+part.Size = Vector3.new(0.12, 0.12, length)
+part.CFrame = CFrame.lookAt(startPos + delta * 0.5, endPos)
+part.Parent = workspace
+
+local light = Instance.new("PointLight")
+light.Name = "DSH_TracerLight"
+light.Color = Color3.fromRGB(255, 255, 255)
+light.Brightness = 3
+light.Range = 10
+light.Shadows = false
+light.Parent = part
+TweenService:Create(
+    light,
+    TweenInfo.new(0.16, Enum.EasingStyle.Linear),
+    { Brightness = 0 }
+):Play()
+
+TweenService:Create(
+    part,
+    TweenInfo.new(0.16, Enum.EasingStyle.Linear),
+    { Transparency = 1 }
+):Play()
+Debris:AddItem(part, 0.21)
+end
+
+local silentReloadGraceUntil = {}
+
+local function silentEnsureAmmo(tool) local session = tool:GetAttribute("Local_ReloadSession") if type(session) == "number" and session > 0 then return false end if tool:GetAttribute("IsReloading") == true then return false end
+
+local localAmmo = tonumber(tool:GetAttribute("Local_CurrentAmmo")) or 0
+local serverAmmo = tonumber(tool:GetAttribute("CurrentAmmo"))
+if serverAmmo == 0 and localAmmo > 0 and os.clock() >= (silentReloadGraceUntil[tool] or 0) then
+    tool:SetAttribute("Local_CurrentAmmo", 0)
+    localAmmo = 0
+end
+if localAmmo > 0 then return true end
+
+local behavior = tool:GetAttribute("Behavior")
+local storedAmmo = tonumber(tool:GetAttribute("StoredAmmo"))
+if behavior == "Sniper" and storedAmmo and storedAmmo <= 0 then return false end
+
+local gunRemotes = ReplicatedStorage:FindFirstChild("GunRemotes")
+local reloadFn = gunRemotes and gunRemotes:FindFirstChild("FuncReload")
+if not reloadFn then return false end
+
+local reloadTime = tonumber(tool:GetAttribute("ReloadTime")) or 2
+local maxAmmo = tonumber(tool:GetAttribute("MaxAmmo")) or 0
+local newSession = tick()
+tool:SetAttribute("Local_ReloadSession", newSession)
+
+task.spawn(function()
+    pcall(function()
+        reloadFn:InvokeServer()
+    end)
+end)
+task.spawn(function()
+    task.wait(reloadTime)
+    if tool.Parent and tool:GetAttribute("Local_ReloadSession") == newSession then
+        local currentTool = player.Character and player.Character:FindFirstChildOfClass("Tool")
+        if currentTool == tool then
+            tool:SetAttribute("Local_CurrentAmmo", maxAmmo)
+        end
+    end
+    if tool.Parent then
+        tool:SetAttribute("Local_ReloadSession", 0)
+    end
+    silentReloadGraceUntil[tool] = os.clock() + 1.5
+end)
+return false
+end
+
+local function silentFireOnce() if not silentGetChar(player) then return end local tool = silentGetHeldGun() if not tool then return end if not silentEnsureAmmo(tool) then return end local from = silentOriginPos() local limit = silentDistanceLimit(tool) local bestPart, bestPos, bestDist for _, p in ipairs(Players:GetPlayers()) do if p ~= player then local focused = (silentFocusName == nil or p.Name == silentFocusName) local whitelisted = silentWhitelist[p.Name] == true if focused and not whitelisted then local char = silentGetChar(p) if char and silentTargetAllowed(p, char, tool) then local hitPart = silentGetTargetPart(p) local hitPos = hitPart and hitPart.Position if hitPart and hitPos then local d = (hitPos - from).Magnitude if d <= limit and (not bestDist or d < bestDist) then bestPart, bestPos, bestDist = hitPart, hitPos, d end end end end end end if bestPart then local gunRemotes = ReplicatedStorage:FindFirstChild("GunRemotes") local shootEvent = gunRemotes and gunRemotes:FindFirstChild("ShootEvent") if shootEvent then local firedOk = pcall(function() shootEvent:FireServer({ { from, bestPos, bestPart } }) end) if firedOk then local localAmmo = tonumber(tool:GetAttribute("Local_CurrentAmmo")) if localAmmo and localAmmo > 0 then tool:SetAttribute("Local_CurrentAmmo", localAmmo - 1) end end if silentTracerEnabled then pcall(silentCreateTracer, from, bestPos, tool) end end end end
+
+local function setSilentFireEnabled(enabled) if silentFireEnabled == enabled then return end silentFireEnabled = enabled silentFireToken = silentFireToken + 1 local token = silentFireToken if not enabled then return end task.spawn(function() while silentFireEnabled and token == silentFireToken do pcall(silentFireOnce) task.wait(SILENT_FIRE_INTERVAL) end end) end
+
+local function setSilentTracerEnabled(enabled) silentTracerEnabled = enabled end
+
+
+-- ===== 原地复活 + 复活白色发光特效 =====
+local lastDeathCFrame = nil
+
+local function playRespawnGlow(char) if not char then return end local root = char:FindFirstChild("HumanoidRootPart") if not root then return end
+
+local highlight = Instance.new("Highlight")
+highlight.Name = "DSH_RespawnGlow"
+highlight.FillColor = Color3.fromRGB(255, 255, 255)
+highlight.OutlineColor = Color3.fromRGB(255, 255, 255)
+highlight.FillTransparency = 0.55
+highlight.OutlineTransparency = 0.05
+highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+highlight.Adornee = char
+highlight.Parent = char
+
+local light = Instance.new("PointLight")
+light.Name = "DSH_RespawnLight"
+light.Color = Color3.fromRGB(255, 255, 255)
+light.Brightness = 4
+light.Range = 14
+light.Shadows = false
+light.Parent = root
+
+local info = TweenInfo.new(1.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+TweenService:Create(highlight, info, {
+    FillTransparency = 1,
+    OutlineTransparency = 1,
+}):Play()
+TweenService:Create(light, info, { Brightness = 0 }):Play()
+Debris:AddItem(highlight, 1.35)
+Debris:AddItem(light, 1.35)
+end
+
+local function trackRespawnCharacter(char) if not char then return end local hum = char:FindFirstChildOfClass("Humanoid") if not hum then hum = char:WaitForChild("Humanoid", 5) end if not hum then return end hum.Died:Connect(function() local root = char:FindFirstChild("HumanoidRootPart") if root then lastDeathCFrame = root.CFrame end end) end
+
+player.CharacterAdded:Connect(function(newChar) trackRespawnCharacter(newChar) if not lastDeathCFrame then return end local target = lastDeathCFrame lastDeathCFrame = nil task.spawn(function() local root = newChar:WaitForChild("HumanoidRootPart", 8) if not root then return end task.wait(0.1) for _ = 1, 3 do if not root.Parent then return end root.CFrame = target task.wait(0.15) end playRespawnGlow(newChar) end) end)
+
+if player.Character then trackRespawnCharacter(player.Character) end
+
+
+-- ===== 自动拿刀（Crude Knife） =====
+local autoKnifeEnabled = false local autoKnifeToken = 0 local autoKnifeLastBlockedTeam = nil local autoKnifeNotified = false
+
+local function getCrudeKnifeGivers() local list = {} local seen = {} for _, tagName in ipairs({ "Giver", "TouchGiver" }) do for _, giver in ipairs(CollectionService:GetTagged(tagName)) do if not seen[giver] and giver:IsDescendantOf(workspace) then seen[giver] = true local toolName = giver:GetAttribute("ToolName") if toolName == "Crude Knife" or (not toolName and giver.Name == "Crude Knife") then table.insert(list, giver) end end end end return list end
+
+local function giverAllowsTeam(giver, teamName) local tags = CollectionService:GetTags(giver) for _, tagName in ipairs(tags) do if tagName == "Team_Any" or tagName == ("Team" .. tostring(teamName)) then return true end end return false end
+
+local function getGiverPosition(giver) local part = giver:FindFirstChild("ITEMPICKUP", true) if part and part:IsA("BasePart") then return part.Position end local ok, pivot = pcall(function() return giver:GetPivot() end) if ok and pivot then return pivot.Position end return nil end
+
+local function hasCrudeKnife() local tool = findCrudeKnife() return tool ~= nil end
+
+local function tryPickupCrudeKnife() if hasCrudeKnife() then return end local char = player.Character local hum = char and char:FindFirstChildOfClass("Humanoid") if not char or not hum or hum.Health <= 0 then return end local root = char:FindFirstChild("HumanoidRootPart") if not root then return end local teamName = player.Team and player.Team.Name if not teamName then return end local givers = getCrudeKnifeGivers() if #givers == 0 then return end local giver for _, g in ipairs(givers) do if giverAllowsTeam(g, teamName) then giver = g break end end if not giver then if autoKnifeLastBlockedTeam ~= teamName then autoKnifeLastBlockedTeam = teamName notify("当前队伍不能拿 Crude Knife（需要 Inmates 或 Criminals）", "自动拿刀") end return end autoKnifeLastBlockedTeam = nil local pos = getGiverPosition(giver) if not pos then return end if (root.Position - pos).Magnitude > 10 then root.CFrame = CFrame.new(pos + Vector3.new(0, 3, 0)) task.wait(0.2) end local currentChar = player.Character if not currentChar or currentChar ~= char then return end local remotes = ReplicatedStorage:FindFirstChild("Remotes") local giverPressed = remotes and remotes:FindFirstChild("GiverPressed") if not giverPressed then return end pcall(function() giverPressed:FireServer(giver) end) task.wait(0.25) if hasCrudeKnife() then if not autoKnifeNotified then autoKnifeNotified = true notify("已自动拿到 Crude Knife", "自动拿刀") end if lockOn.enabled then local tool, where = findCrudeKnife() if tool and where == "backpack" then equipCrudeKnife(tool, where) end end end end
+
+local function setAutoKnifeEnabled(enabled) if autoKnifeEnabled == enabled then return end autoKnifeEnabled = enabled autoKnifeToken = autoKnifeToken + 1 local token = autoKnifeToken if not enabled then return end autoKnifeLastBlockedTeam = nil autoKnifeNotified = false task.spawn(function() while autoKnifeEnabled and token == autoKnifeToken do pcall(tryPickupCrudeKnife) task.wait(1.5) end end) end
+
+
+-- ===== 开关状态保存 =====
+local HttpService = game:GetService("HttpService") local STATE_FILE = "WhaleSupportUI_state.json"
+
+local function loadSavedState() if type(isfile) ~= "function" or type(readfile) ~= "function" then return {} end local ok, exists = pcall(isfile, STATE_FILE) if not ok or not exists then return {} end local ok2, raw = pcall(readfile, STATE_FILE) if not ok2 or type(raw) ~= "string" or #raw == 0 then return {} end local ok3, data = pcall(function() return HttpService:JSONDecode(raw) end) if ok3 and type(data) == "table" then return data end return {} end
+
+local savedState = loadSavedState() if type(savedState.attackFrequency) == "string" or type(savedState.attackFrequency) == "number" then attackFrequencyText = tostring(savedState.attackFrequency) end if type(savedState.lockTarget) == "string" then selectedLockTargetName = savedState.lockTarget end if type(savedState.silentFocus) == "string" and findPlayerByName(savedState.silentFocus) then silentFocusName = savedState.silentFocus end if type(savedState.silentWhitelist) == "table" then silentWhitelist = {} for _, name in ipairs(savedState.silentWhitelist) do if type(name) == "string" and findPlayerByName(name) then silentWhitelist[name] = true end end end
+
+local stateSaverPaused = false local lastSavedJson = nil local function saveStateNow() if type(writefile) ~= "function" then return end local whitelistArray = {} for name in pairs(silentWhitelist) do whitelistArray[#whitelistArray + 1] = name end table.sort(whitelistArray) local data = { autoAttack = attackEnabled == true, autoKnife = autoKnifeEnabled == true, silentFire = silentFireEnabled == true, silentTracer = silentTracerEnabled == true, silentFocus = silentFocusName, silentWhitelist = whitelistArray, lockOn = lockOn.enabled == true, lockAllServer = lockAll.enabled == true, esp = ESP_ENABLED == true, attackFrequency = attackFrequencyText, lockTarget = selectedLockTargetName, } local ok, encoded = pcall(function() return HttpService:JSONEncode(data) end) if not ok then return end if encoded == lastSavedJson then return end if pcall(writefile, STATE_FILE, encoded) then lastSavedJson = encoded end end
+
+
+-- ===== 关闭时清理 =====
+local function cleanup() pcall(saveStateNow) stateSaverPaused = true setSilentFireEnabled(false) setSilentTracerEnabled(false) setAutoKnifeEnabled(false) setAttackEnabled(false) stopLockAll() stopLockOn() selectedTarget = nil ESP_ENABLED = false clearAllESP() ENV[UI_SINGLETON_KEY] = nil if closeCustomUI then pcall(closeCustomUI) end end
+
+
+-- 界面与页面都放进一个函数里，避免整段脚本顶层 local 数量超限（Lua/Luau 每个函数最多 200 个 local）
+local function buildScriptUI()
+-- ===================== 以下为界面原代码（分页悬浮 UI） =====================
+local uiGui
+local uiPanel
+local uiHeader
+local uiMinus
+local uiScale
+local uiTabs
+local uiPages
+local uiPicker
+local uiExpanded = true
+local uiLastToggle = 0
+local pickerHue, pickerVal = 0.33, 1
+local pickerDot
+local pickerPreview
+local pickerOnChange
+local pickerRevert
+local pickerSetFromColor
+local pickerGetColor
+local openPicker
+
+local UI_EXPAND = UDim2.fromOffset(320, 380)
+local UI_COLLAPSE = UDim2.fromOffset(58, 36)
+
+local uiOrderCounter = 0
+local function nextLayout()
+	uiOrderCounter = uiOrderCounter + 1
+	return uiOrderCounter
+end
+
+local function uiHost()
+	if gethui then
+		return gethui()
+	end
+	return game:GetService("CoreGui")
+end
+
+local function uiTweenSize(target)
+	pcall(function()
+		TweenService:Create(uiPanel, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Size = target }):Play()
+	end)
+end
+
+local function uiToggleExpand()
+	if os.clock() - uiLastToggle < 0.3 then
+		return
+	end
+	uiLastToggle = os.clock()
+	uiExpanded = not uiExpanded
+	if uiExpanded then
+		uiTabs.Visible = true
+		uiPages.Visible = true
+		uiMinus.Text = "−"
+		uiMinus.Size = UDim2.fromOffset(38, 28)
+		uiTweenSize(UI_EXPAND)
+	else
+		uiTabs.Visible = false
+		uiPages.Visible = false
+		if uiPicker then
+			uiPicker.Visible = false
+		end
+		uiMinus.Text = "+"
+		uiMinus.Size = UDim2.fromOffset(28, 22)
+		uiTweenSize(UI_COLLAPSE)
+	end
+end
+
+local function uiPlacePicker()
+	if not uiPicker then
+		return
+	end
+	local scale = uiScale and uiScale.Scale or 1
+	local rootPos = uiGui.AbsolutePosition
+	local panelAbs = uiPanel.AbsolutePosition
+	local panelSize = uiPanel.AbsoluteSize
+	local pw = 200 * scale
+	local ph = 250 * scale
+	local vp = (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize) or Vector2.new(800, 600)
+	local tx = panelAbs.X + panelSize.X + 8
+	if tx + pw > vp.X - 4 then
+		tx = panelAbs.X - pw - 8
+	end
+	if tx < 2 then
+		tx = 2
+	end
+	local ty = math.max(panelAbs.Y, 4)
+	if ty + ph > vp.Y - 4 then
+		ty = math.max(vp.Y - ph - 4, 4)
+	end
+	uiPicker.Position = UDim2.fromOffset((tx - rootPos.X) / scale, (ty - rootPos.Y) / scale)
+end
+
+-- ===================== 控件构造 =====================
+local function makeSection(parent, text)
+	local f = Instance.new("Frame")
+	f.Size = UDim2.new(1, 0, 0, 22)
+	f.BackgroundTransparency = 1
+	f.Parent = parent
+	f.LayoutOrder = nextLayout()
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.fromScale(1, 1)
+	l.BackgroundTransparency = 1
+	l.Text = text
+	l.Font = Enum.Font.GothamBold
+	l.TextSize = 12
+	l.TextColor3 = Color3.fromRGB(170, 130, 250)
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.Parent = f
+	return f
+end
+
+local function makeNote(parent, text)
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.new(1, 0, 0, 34)
+	l.BackgroundTransparency = 1
+	l.Text = text
+	l.Font = Enum.Font.Gotham
+	l.TextSize = 10
+	l.TextColor3 = Color3.fromRGB(140, 130, 165)
+	l.TextWrapped = true
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.Parent = parent
+	l.LayoutOrder = nextLayout()
+	return l
+end
+
+local function makeButton(parent, label, cb)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, 0, 0, 40)
+	btn.BackgroundColor3 = Color3.fromRGB(38, 29, 58)
+	btn.BorderSizePixel = 0
+	btn.AutoButtonColor = false
+	btn.Text = ""
+	btn.Parent = parent
+	btn.LayoutOrder = nextLayout()
+	local cor = Instance.new("UICorner")
+	cor.CornerRadius = UDim.new(0, 9)
+	cor.Parent = btn
+	local l = Instance.new("TextLabel")
+	l.Position = UDim2.fromOffset(10, 0)
+	l.Size = UDim2.new(1, -20, 1, 0)
+	l.BackgroundTransparency = 1
+	l.Text = label
+	l.Font = Enum.Font.GothamBold
+	l.TextSize = 13
+	l.TextColor3 = Color3.fromRGB(235, 224, 255)
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.Parent = btn
+	local last = 0
+	btn.MouseButton1Click:Connect(function()
+		if os.clock() - last < 0.3 then
+			return
+		end
+		last = os.clock()
+		if cb then
+			local ok, err = pcall(cb)
+			if not ok then
+				warn("[UI] " .. tostring(err))
+			end
+		end
+	end)
+	return btn
+end
+
+local function makeSlider(parent, label, value, minv, maxv, onChange)
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, 0, 0, 44)
+	row.BackgroundTransparency = 1
+	row.Parent = parent
+	row.LayoutOrder = nextLayout()
+
+	local nameLabel = Instance.new("TextLabel")
+	nameLabel.Size = UDim2.new(1, -60, 0, 18)
+	nameLabel.BackgroundTransparency = 1
+	nameLabel.Text = label
+	nameLabel.Font = Enum.Font.GothamBold
+	nameLabel.TextSize = 11
+	nameLabel.TextColor3 = Color3.fromRGB(220, 208, 240)
+	nameLabel.TextXAlignment = Enum.TextXAlignment.Left
+	nameLabel.Parent = row
+
+	local valLabel = Instance.new("TextLabel")
+	valLabel.AnchorPoint = Vector2.new(1, 0)
+	valLabel.Position = UDim2.new(1, 0, 0, 0)
+	valLabel.Size = UDim2.fromOffset(56, 18)
+	valLabel.BackgroundTransparency = 1
+	valLabel.Text = tostring(value)
+	valLabel.Font = Enum.Font.GothamBold
+	valLabel.TextSize = 11
+	valLabel.TextColor3 = Color3.fromRGB(180, 150, 250)
+	valLabel.TextXAlignment = Enum.TextXAlignment.Right
+	valLabel.Parent = row
+
+	local track = Instance.new("Frame")
+	track.Position = UDim2.fromOffset(0, 28)
+	track.Size = UDim2.new(1, 0, 0, 10)
+	track.BackgroundColor3 = Color3.fromRGB(44, 34, 66)
+	track.BorderSizePixel = 0
+	track.Active = true
+	track.Parent = row
+	local tc = Instance.new("UICorner")
+	tc.CornerRadius = UDim.new(1, 0)
+	tc.Parent = track
+
+	local fill = Instance.new("Frame")
+	fill.Size = UDim2.new(0, 0, 1, 0)
+	fill.BackgroundColor3 = Color3.fromRGB(130, 80, 220)
+	fill.BorderSizePixel = 0
+	fill.Parent = track
+	local fc = Instance.new("UICorner")
+	fc.CornerRadius = UDim.new(1, 0)
+	fc.Parent = fill
+
+	local knob = Instance.new("Frame")
+	knob.AnchorPoint = Vector2.new(0.5, 0.5)
+	knob.Size = UDim2.fromOffset(18, 18)
+	knob.BackgroundColor3 = Color3.fromRGB(236, 228, 255)
+	knob.BorderSizePixel = 0
+	knob.Parent = track
+	local kc = Instance.new("UICorner")
+	kc.CornerRadius = UDim.new(1, 0)
+	kc.Parent = knob
+
+	local dragging = false
+	local function apply(v, fire)
+		v = math.clamp(math.floor(v + 0.5), minv, maxv)
+		value = v
+		local rel = (maxv - minv) > 0 and (v - minv) / (maxv - minv) or 0
+		fill.Size = UDim2.new(rel, 0, 1, 0)
+		knob.Position = UDim2.new(rel, 0, 0.5, 0)
+		valLabel.Text = tostring(v)
+		if fire and onChange then
+			onChange(v)
+		end
+	end
+	apply(value, false)
+
+	local function fromX(x)
+		local rel = math.clamp((x - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
+		apply(minv + (maxv - minv) * rel, true)
+	end
+
+	track.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			fromX(input.Position.X)
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			fromX(input.Position.X)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end)
+
+	return {
+		set = function(v, fire)
+			apply(v, fire)
+		end,
+	}
+end
+
+local function makeToggle(parent, label, onDefault, cb)
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, 0, 0, 34)
+	row.BackgroundTransparency = 1
+	row.Parent = parent
+	row.LayoutOrder = nextLayout()
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.new(1, -60, 1, 0)
+	l.BackgroundTransparency = 1
+	l.Text = label
+	l.Font = Enum.Font.Gotham
+	l.TextSize = 12
+	l.TextColor3 = Color3.fromRGB(150, 140, 170)
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.Parent = row
+	local pill = Instance.new("TextButton")
+	pill.AnchorPoint = Vector2.new(1, 0.5)
+	pill.Position = UDim2.new(1, 0, 0.5, 0)
+	pill.Size = UDim2.fromOffset(48, 24)
+	pill.BorderSizePixel = 0
+	pill.AutoButtonColor = false
+	pill.Text = ""
+	pill.Parent = row
+	local cor = Instance.new("UICorner")
+	cor.CornerRadius = UDim.new(1, 0)
+	cor.Parent = pill
+	local dot = Instance.new("Frame")
+	dot.AnchorPoint = Vector2.new(0, 0.5)
+	dot.Size = UDim2.fromOffset(18, 18)
+	dot.BorderSizePixel = 0
+	dot.BackgroundColor3 = Color3.new(1, 1, 1)
+	dot.Parent = pill
+	local dc = Instance.new("UICorner")
+	dc.CornerRadius = UDim.new(1, 0)
+	dc.Parent = dot
+
+	local state = onDefault and true or false
+	local function refresh()
+		if state then
+			pill.BackgroundColor3 = Color3.fromRGB(78, 172, 96)
+			dot.Position = UDim2.new(1, -20, 0.5, 0)
+			l.TextColor3 = Color3.fromRGB(226, 255, 232)
+		else
+			pill.BackgroundColor3 = Color3.fromRGB(64, 48, 88)
+			dot.Position = UDim2.new(0, 2, 0.5, 0)
+			l.TextColor3 = Color3.fromRGB(150, 140, 170)
+		end
+	end
+	local last = 0
+	pill.MouseButton1Click:Connect(function()
+		if os.clock() - last < 0.3 then
+			return
+		end
+		last = os.clock()
+		state = not state
+		refresh()
+		if cb then
+			cb(state)
+		end
+	end)
+	refresh()
+	return {
+		setOn = function(v)
+			state = v and true or false
+			refresh()
+		end,
+	}
+end
+
+local function makeColorRow(parent, label, onDefault, colorDefault, onToggle, onSwatch)
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, 0, 0, 36)
+	row.BackgroundTransparency = 1
+	row.Parent = parent
+	row.LayoutOrder = nextLayout()
+
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.new(1, -100, 1, 0)
+	l.BackgroundTransparency = 1
+	l.Text = label
+	l.Font = Enum.Font.Gotham
+	l.TextSize = 12
+	l.TextColor3 = Color3.fromRGB(220, 208, 240)
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.TextTruncate = Enum.TextTruncate.AtEnd
+	l.Parent = row
+
+	local swatch = Instance.new("TextButton")
+	swatch.AnchorPoint = Vector2.new(1, 0.5)
+	swatch.Position = UDim2.new(1, -56, 0.5, 0)
+	swatch.Size = UDim2.fromOffset(26, 22)
+	swatch.BackgroundColor3 = colorDefault
+	swatch.BorderSizePixel = 0
+	swatch.Text = ""
+	swatch.AutoButtonColor = false
+	swatch.Parent = row
+	local sc = Instance.new("UICorner")
+	sc.CornerRadius = UDim.new(0, 5)
+	sc.Parent = swatch
+	local ss = Instance.new("UIStroke")
+	ss.Color = Color3.fromRGB(200, 190, 220)
+	ss.Thickness = 1
+	ss.Parent = swatch
+
+	local pill = Instance.new("TextButton")
+	pill.AnchorPoint = Vector2.new(1, 0.5)
+	pill.Position = UDim2.new(1, 0, 0.5, 0)
+	pill.Size = UDim2.fromOffset(48, 24)
+	pill.BorderSizePixel = 0
+	pill.AutoButtonColor = false
+	pill.Text = ""
+	pill.Parent = row
+	local cor = Instance.new("UICorner")
+	cor.CornerRadius = UDim.new(1, 0)
+	cor.Parent = pill
+	local dot = Instance.new("Frame")
+	dot.AnchorPoint = Vector2.new(0, 0.5)
+	dot.Size = UDim2.fromOffset(18, 18)
+	dot.BorderSizePixel = 0
+	dot.BackgroundColor3 = Color3.new(1, 1, 1)
+	dot.Parent = pill
+	local dc = Instance.new("UICorner")
+	dc.CornerRadius = UDim.new(1, 0)
+	dc.Parent = dot
+
+	local state = onDefault and true or false
+	local function refresh()
+		if state then
+			pill.BackgroundColor3 = Color3.fromRGB(78, 172, 96)
+			dot.Position = UDim2.new(1, -20, 0.5, 0)
+			l.TextColor3 = Color3.fromRGB(226, 255, 232)
+		else
+			pill.BackgroundColor3 = Color3.fromRGB(64, 48, 88)
+			dot.Position = UDim2.new(0, 2, 0.5, 0)
+			l.TextColor3 = Color3.fromRGB(150, 140, 170)
+		end
+	end
+	local last = 0
+	pill.MouseButton1Click:Connect(function()
+		if os.clock() - last < 0.3 then
+			return
+		end
+		last = os.clock()
+		state = not state
+		refresh()
+		if onToggle then
+			onToggle(state)
+		end
+	end)
+	swatch.MouseButton1Click:Connect(function()
+		if onSwatch then
+			onSwatch()
+		end
+	end)
+	refresh()
+	return {
+		setColor = function(c)
+			swatch.BackgroundColor3 = c
+		end,
+		setOn = function(v)
+			state = v and true or false
+			refresh()
+		end,
+	}
+end
+
+-- ===================== 主面板 =====================
+local function uiBuild()
+	if uiGui then
+		return
+	end
+
+	uiGui = Instance.new("ScreenGui")
+	uiGui.Name = "DSH_UI"
+	uiGui.ResetOnSpawn = false
+	uiGui.IgnoreGuiInset = true
+	uiGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	uiGui.DisplayOrder = 970
+	uiGui.Parent = uiHost()
+
+	uiScale = Instance.new("UIScale")
+	uiScale.Parent = uiGui
+	local function refreshScale()
+		local c = workspace.CurrentCamera
+		if not c then
+			return
+		end
+		local vp = c.ViewportSize
+		uiScale.Scale = math.clamp(math.min(vp.X / 540, vp.Y / 900), 0.7, 1.2)
+	end
+	refreshScale()
+	if workspace.CurrentCamera then
+		workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(refreshScale)
+	end
+
+	uiPanel = Instance.new("Frame")
+	uiPanel.Name = "Panel"
+	uiPanel.Size = UI_EXPAND
+	uiPanel.AnchorPoint = Vector2.new(0.5, 0)
+	uiPanel.Position = UDim2.new(0.5, 0, 0, 60)
+	uiPanel.BackgroundColor3 = Color3.fromRGB(18, 14, 30)
+	uiPanel.BorderSizePixel = 0
+	uiPanel.ClipsDescendants = true
+	uiPanel.Active = true
+	uiPanel.Parent = uiGui
+	local pc = Instance.new("UICorner")
+	pc.CornerRadius = UDim.new(0, 12)
+	pc.Parent = uiPanel
+	local ps = Instance.new("UIStroke")
+	ps.Color = Color3.fromRGB(136, 84, 232)
+	ps.Thickness = 1.6
+	ps.Transparency = 0.25
+	ps.Parent = uiPanel
+
+	uiHeader = Instance.new("Frame")
+	uiHeader.Name = "Header"
+	uiHeader.Size = UDim2.new(1, 0, 0, 36)
+	uiHeader.BackgroundColor3 = Color3.fromRGB(27, 20, 46)
+	uiHeader.BorderSizePixel = 0
+	uiHeader.Active = true
+	uiHeader.Parent = uiPanel
+	local hc = Instance.new("UICorner")
+	hc.CornerRadius = UDim.new(0, 12)
+	hc.Parent = uiHeader
+
+	local titleLabel = Instance.new("TextLabel")
+	titleLabel.Position = UDim2.fromOffset(12, 0)
+	titleLabel.Size = UDim2.new(1, -60, 1, 0)
+	titleLabel.BackgroundTransparency = 1
+	titleLabel.Text = "骇客人生脚本"
+	titleLabel.Font = Enum.Font.GothamBold
+	titleLabel.TextSize = 14
+	titleLabel.TextColor3 = Color3.fromRGB(228, 212, 255)
+	titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+	titleLabel.Parent = uiHeader
+
+	uiMinus = Instance.new("TextButton")
+	uiMinus.Name = "Minus"
+	uiMinus.AnchorPoint = Vector2.new(1, 0.5)
+	uiMinus.Position = UDim2.new(1, -5, 0.5, 0)
+	uiMinus.Size = UDim2.fromOffset(38, 28)
+	uiMinus.BackgroundColor3 = Color3.fromRGB(62, 40, 104)
+	uiMinus.BorderSizePixel = 0
+	uiMinus.Text = "−"
+	uiMinus.Font = Enum.Font.GothamBold
+	uiMinus.TextSize = 17
+	uiMinus.TextColor3 = Color3.new(1, 1, 1)
+	uiMinus.AutoButtonColor = false
+	uiMinus.Parent = uiHeader
+	local mc = Instance.new("UICorner")
+	mc.CornerRadius = UDim.new(0, 7)
+	mc.Parent = uiMinus
+
+	-- 分类按钮条（横向可滑）
+	uiTabs = Instance.new("ScrollingFrame")
+	uiTabs.Position = UDim2.fromOffset(0, 36)
+	uiTabs.Size = UDim2.new(1, 0, 0, 38)
+	uiTabs.BackgroundColor3 = Color3.fromRGB(24, 18, 40)
+	uiTabs.BorderSizePixel = 0
+	uiTabs.ScrollBarThickness = 0
+	uiTabs.ScrollingDirection = Enum.ScrollingDirection.X
+	uiTabs.CanvasSize = UDim2.new(0, 0, 0, 0)
+	uiTabs.AutomaticCanvasSize = Enum.AutomaticSize.X
+	uiTabs.Parent = uiPanel
+	local tabLayout = Instance.new("UIListLayout")
+	tabLayout.FillDirection = Enum.FillDirection.Horizontal
+	tabLayout.Padding = UDim.new(0, 6)
+	tabLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	tabLayout.Parent = uiTabs
+	local tabPad = Instance.new("UIPadding")
+	tabPad.PaddingLeft = UDim.new(0, 8)
+	tabPad.PaddingRight = UDim.new(0, 8)
+	tabPad.PaddingTop = UDim.new(0, 6)
+	tabPad.Parent = uiTabs
+
+	uiPages = Instance.new("Frame")
+	uiPages.Position = UDim2.fromOffset(0, 74)
+	uiPages.Size = UDim2.new(1, 0, 1, -74)
+	uiPages.BackgroundTransparency = 1
+	uiPages.Parent = uiPanel
+
+	-- 拖动（只抓标题栏）
+	local dragging = false
+	local dragInput = nil
+	local dragPos = nil
+	local function onGui(pos, gui)
+		local ap = gui.AbsolutePosition
+		local as = gui.AbsoluteSize
+		return pos.X >= ap.X and pos.X <= ap.X + as.X and pos.Y >= ap.Y and pos.Y <= ap.Y + as.Y
+	end
+	uiHeader.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			if onGui(input.Position, uiMinus) then
+				return
+			end
+			dragging = true
+			dragInput = input.Position
+			dragPos = uiPanel.Position
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and dragInput and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local delta = input.Position - dragInput
+			uiPanel.Position = UDim2.new(dragPos.X.Scale, dragPos.X.Offset + delta.X, dragPos.Y.Scale, dragPos.Y.Offset + delta.Y)
+			if uiPicker and uiPicker.Visible then
+				uiPlacePicker()
+			end
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+			dragInput = nil
+		end
+	end)
+
+	uiMinus.MouseButton1Click:Connect(uiToggleExpand)
+
+	-- 调色盘
+	uiPicker = Instance.new("Frame")
+	uiPicker.Name = "ColorPicker"
+	uiPicker.Size = UDim2.fromOffset(200, 250)
+	uiPicker.BackgroundColor3 = Color3.fromRGB(20, 15, 32)
+	uiPicker.BorderSizePixel = 0
+	uiPicker.Visible = false
+	uiPicker.ZIndex = 20
+	uiPicker.Active = true
+	uiPicker.Parent = uiGui
+	local pcc = Instance.new("UICorner")
+	pcc.CornerRadius = UDim.new(0, 12)
+	pcc.Parent = uiPicker
+	local pss = Instance.new("UIStroke")
+	pss.Color = Color3.fromRGB(136, 84, 232)
+	pss.Thickness = 1.5
+	pss.Parent = uiPicker
+
+	local pickTitle = Instance.new("TextLabel")
+	pickTitle.Position = UDim2.fromOffset(12, 8)
+	pickTitle.Size = UDim2.new(1, -24, 0, 20)
+	pickTitle.BackgroundTransparency = 1
+	pickTitle.Text = "颜色调试"
+	pickTitle.Font = Enum.Font.GothamBold
+	pickTitle.TextSize = 13
+	pickTitle.TextColor3 = Color3.fromRGB(228, 212, 255)
+	pickTitle.TextXAlignment = Enum.TextXAlignment.Left
+	pickTitle.ZIndex = 21
+	pickTitle.Parent = uiPicker
+
+	local field = Instance.new("Frame")
+	field.Position = UDim2.fromOffset(12, 32)
+	field.Size = UDim2.fromOffset(176, 140)
+	field.BackgroundColor3 = Color3.new(1, 1, 1)
+	field.BorderSizePixel = 0
+	field.ClipsDescendants = true
+	field.Active = true
+	field.ZIndex = 21
+	field.Parent = uiPicker
+	local fcor = Instance.new("UICorner")
+	fcor.CornerRadius = UDim.new(0, 6)
+	fcor.Parent = field
+
+	local hueGrad = Instance.new("UIGradient")
+	hueGrad.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 0, 0)),
+		ColorSequenceKeypoint.new(0.17, Color3.fromRGB(255, 255, 0)),
+		ColorSequenceKeypoint.new(0.33, Color3.fromRGB(0, 255, 0)),
+		ColorSequenceKeypoint.new(0.5, Color3.fromRGB(0, 255, 255)),
+		ColorSequenceKeypoint.new(0.67, Color3.fromRGB(0, 0, 255)),
+		ColorSequenceKeypoint.new(0.83, Color3.fromRGB(255, 0, 255)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 0, 0)),
+	})
+	hueGrad.Parent = field
+
+	local shade = Instance.new("Frame")
+	shade.Size = UDim2.fromScale(1, 1)
+	shade.BackgroundColor3 = Color3.new(0, 0, 0)
+	shade.BorderSizePixel = 0
+	shade.ZIndex = 22
+	shade.Parent = field
+	local shadeGrad = Instance.new("UIGradient")
+	shadeGrad.Rotation = 90
+	shadeGrad.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(1, 0),
+	})
+	shadeGrad.Parent = shade
+
+	pickerDot = Instance.new("Frame")
+	pickerDot.AnchorPoint = Vector2.new(0.5, 0.5)
+	pickerDot.Size = UDim2.fromOffset(14, 14)
+	pickerDot.Position = UDim2.fromScale(0.33, 0)
+	pickerDot.BackgroundColor3 = Color3.new(1, 1, 1)
+	pickerDot.BorderSizePixel = 0
+	pickerDot.ZIndex = 24
+	pickerDot.Parent = field
+	local dcor = Instance.new("UICorner")
+	dcor.CornerRadius = UDim.new(1, 0)
+	dcor.Parent = pickerDot
+	local dstroke = Instance.new("UIStroke")
+	dstroke.Color = Color3.new(1, 1, 1)
+	dstroke.Thickness = 2
+	dstroke.Parent = pickerDot
+
+	pickerPreview = Instance.new("Frame")
+	pickerPreview.Position = UDim2.fromOffset(12, 180)
+	pickerPreview.Size = UDim2.fromOffset(176, 14)
+	pickerPreview.BackgroundColor3 = Color3.fromRGB(0, 255, 0)
+	pickerPreview.BorderSizePixel = 0
+	pickerPreview.ZIndex = 22
+	pickerPreview.Parent = uiPicker
+	local prc = Instance.new("UICorner")
+	prc.CornerRadius = UDim.new(0, 6)
+	prc.Parent = pickerPreview
+
+	local fieldDragging = false
+	local function moveDot(pos)
+		local ap = field.AbsolutePosition
+		local as = field.AbsoluteSize
+		local nx = math.clamp((pos.X - ap.X) / math.max(as.X, 1), 0, 1)
+		local ny = math.clamp((pos.Y - ap.Y) / math.max(as.Y, 1), 0, 1)
+		pickerHue = nx
+		pickerVal = 1 - ny
+		pickerDot.Position = UDim2.fromScale(nx, ny)
+		pickerPreview.BackgroundColor3 = Color3.fromHSV(pickerHue, 1, pickerVal)
+		if pickerOnChange then
+			pickerOnChange()
+		end
+	end
+	field.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			fieldDragging = true
+			moveDot(input.Position)
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if fieldDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			moveDot(input.Position)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			fieldDragging = false
+		end
+	end)
+
+	pickerSetFromColor = function(c)
+		local h, s, v = Color3.toHSV(c)
+		pickerHue = h
+		pickerVal = v
+		pickerDot.Position = UDim2.fromScale(h, 1 - v)
+		pickerPreview.BackgroundColor3 = Color3.fromHSV(h, 1, v)
+	end
+	pickerGetColor = function()
+		return Color3.fromHSV(pickerHue, 1, pickerVal)
+	end
+
+	local okBtn = Instance.new("TextButton")
+	okBtn.Position = UDim2.fromOffset(12, 202)
+	okBtn.Size = UDim2.new(0.5, -18, 0, 36)
+	okBtn.BackgroundColor3 = Color3.fromRGB(120, 66, 210)
+	okBtn.BorderSizePixel = 0
+	okBtn.Text = "确定"
+	okBtn.Font = Enum.Font.GothamBold
+	okBtn.TextSize = 13
+	okBtn.TextColor3 = Color3.new(1, 1, 1)
+	okBtn.AutoButtonColor = false
+	okBtn.ZIndex = 22
+	okBtn.Parent = uiPicker
+	local okc = Instance.new("UICorner")
+	okc.CornerRadius = UDim.new(0, 8)
+	okc.Parent = okBtn
+
+	local cancelBtn = Instance.new("TextButton")
+	cancelBtn.AnchorPoint = Vector2.new(1, 0)
+	cancelBtn.Position = UDim2.new(1, -12, 0, 202)
+	cancelBtn.Size = UDim2.new(0.5, -18, 0, 36)
+	cancelBtn.BackgroundColor3 = Color3.fromRGB(58, 44, 84)
+	cancelBtn.BorderSizePixel = 0
+	cancelBtn.Text = "取消"
+	cancelBtn.Font = Enum.Font.GothamBold
+	cancelBtn.TextSize = 13
+	cancelBtn.TextColor3 = Color3.fromRGB(230, 220, 245)
+	cancelBtn.AutoButtonColor = false
+	cancelBtn.ZIndex = 22
+	cancelBtn.Parent = uiPicker
+	local cbc = Instance.new("UICorner")
+	cbc.CornerRadius = UDim.new(0, 8)
+	cbc.Parent = cancelBtn
+
+	okBtn.MouseButton1Click:Connect(function()
+		uiPicker.Visible = false
+		pickerOnChange = nil
+		pickerRevert = nil
+	end)
+	cancelBtn.MouseButton1Click:Connect(function()
+		if pickerRevert then
+			pickerRevert()
+		end
+		pickerOnChange = nil
+		pickerRevert = nil
+		uiPicker.Visible = false
+	end)
+end
+
+-- ===================== 分页系统 =====================
+local pageTabs = {}
+local activePage = nil
+
+local function showPage(index)
+	for i, p in ipairs(pageTabs) do
+		if i == index then
+			p.page.Visible = true
+			p.btn.BackgroundColor3 = Color3.fromRGB(120, 66, 210)
+			p.btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		else
+			p.page.Visible = false
+			p.btn.BackgroundColor3 = Color3.fromRGB(38, 29, 58)
+			p.btn.TextColor3 = Color3.fromRGB(180, 168, 205)
+		end
+	end
+	activePage = index
+end
+
+local function newPage(name)
+	uiBuild()
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.fromOffset(84, 26)
+	btn.BackgroundColor3 = Color3.fromRGB(38, 29, 58)
+	btn.BorderSizePixel = 0
+	btn.AutoButtonColor = false
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 12
+	btn.Text = name
+	btn.TextColor3 = Color3.fromRGB(180, 168, 205)
+	btn.LayoutOrder = #pageTabs + 1
+	btn.Parent = uiTabs
+	local bc = Instance.new("UICorner")
+	bc.CornerRadius = UDim.new(0, 8)
+	bc.Parent = btn
+
+	local page = Instance.new("ScrollingFrame")
+	page.Size = UDim2.fromScale(1, 1)
+	page.BackgroundTransparency = 1
+	page.BorderSizePixel = 0
+	page.ScrollBarThickness = 3
+	page.ScrollBarImageColor3 = Color3.fromRGB(120, 80, 200)
+	page.CanvasSize = UDim2.new(0, 0, 0, 0)
+	page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	page.ScrollingDirection = Enum.ScrollingDirection.Y
+	page.Visible = false
+	page.Parent = uiPages
+	local lay = Instance.new("UIListLayout")
+	lay.Padding = UDim.new(0, 6)
+	lay.SortOrder = Enum.SortOrder.LayoutOrder
+	lay.Parent = page
+	local pad = Instance.new("UIPadding")
+	pad.PaddingLeft = UDim.new(0, 10)
+	pad.PaddingRight = UDim.new(0, 10)
+	pad.PaddingTop = UDim.new(0, 8)
+	pad.PaddingBottom = UDim.new(0, 10)
+	pad.Parent = page
+
+	local entry = { btn = btn, page = page, index = #pageTabs + 1 }
+	table.insert(pageTabs, entry)
+	btn.MouseButton1Click:Connect(function()
+		showPage(entry.index)
+	end)
+
+	return {
+		page = page,
+		section = function(text)
+			makeSection(page, text)
+		end,
+		note = function(text)
+			makeNote(page, text)
+		end,
+		button = function(label, cb)
+			makeButton(page, label, cb)
+		end,
+		slider = function(label, value, minv, maxv, onchange)
+			return makeSlider(page, label, value, minv, maxv, onchange)
+		end,
+		toggle = function(label, onDefault, cb)
+			return makeToggle(page, label, onDefault, cb)
+		end,
+		colorRow = function(label, onDefault, colorDefault, onToggle, onSwatch)
+			return makeColorRow(page, label, onDefault, colorDefault, onToggle, onSwatch)
+		end,
+	}
+end
+
+openPicker = function(labelKey, row, cfgColor, setColorCb)
+	pickerSetFromColor(cfgColor)
+	pickerOnChange = function()
+		local c = pickerGetColor()
+		setColorCb(c)
+		row.setColor(c)
+	end
+	pickerRevert = function()
+		row.setColor(cfgColor)
+		setColorCb(cfgColor)
+	end
+	uiPlacePicker()
+	uiPicker.Visible = true
+end
+
+-- ===================== 配置存档（本地文件） =====================
+local HttpService = game:GetService("HttpService")
+local CONFIG_DIR = "DSH_UI"
+local CONFIG_PATH = "DSH_UI/Profiles.json"
+local CONFIG_FALLBACK = "DSH_UI_Profiles.json"
+
+local configs = {}
+local lastUsed = nil
+
+-- 界面上会用到、applyConfig 需要改到的控件句柄（真正创建在下文的页面里）
+local freqSlider
+local auraToggle
+local knifeToggle
+local silentToggle
+local tracerToggle
+local espToggle
+local lockOnToggleCtl
+local lockAllToggleCtl
+local refreshAllLists
+
+local function fsRead(path)
+	local ok, data = pcall(function()
+		return readfile(path)
+	end)
+	if ok and type(data) == "string" then
+		return data
+	end
+	return nil
+end
+
+local function fsWrite(path, data)
+	local ok = pcall(function()
+		return writefile(path, data)
+	end)
+	return ok
+end
+
+local function fsExists(path)
+	local ok, res = pcall(function()
+		return isfile(path)
+	end)
+	return (ok and res) and true or false
+end
+
+local function ensureDir()
+	pcall(function()
+		if not isfolder(CONFIG_DIR) then
+			makefolder(CONFIG_DIR)
+		end
+	end)
+end
+
+local function persist()
+	local ok, encoded = pcall(function()
+		return HttpService:JSONEncode({ configs = configs, last = lastUsed })
+	end)
+	if not ok or type(encoded) ~= "string" then
+		return false
+	end
+	ensureDir()
+	if fsWrite(CONFIG_PATH, encoded) then
+		return true
+	end
+	return fsWrite(CONFIG_FALLBACK, encoded)
+end
+
+local function loadPersisted()
+	local raw = fsRead(CONFIG_PATH)
+	if not raw or raw == "" then
+		raw = fsRead(CONFIG_FALLBACK)
+	end
+	if not raw or raw == "" then
+		return
+	end
+	local ok, decoded = pcall(function()
+		return HttpService:JSONDecode(raw)
+	end)
+	if not ok or type(decoded) ~= "table" then
+		return
+	end
+	if type(decoded.configs) == "table" then
+		for name, data in pairs(decoded.configs) do
+			if type(name) == "string" and type(data) == "table" then
+				configs[name] = data
+			end
+		end
+	end
+	if type(decoded.last) == "string" then
+		lastUsed = decoded.last
+	end
+end
+
+-- 存档内容 = 脚本当前这套开关
+local function snapshot()
+	local wl = {}
+	for name in pairs(silentWhitelist) do
+		table.insert(wl, name)
+	end
+	table.sort(wl)
+	return {
+		freq = tonumber(attackFrequencyText) or 2,
+		aura = attackEnabled == true,
+		knife = autoKnifeEnabled == true,
+		silent = silentFireEnabled == true,
+		tracer = silentTracerEnabled == true,
+		esp = ESP_ENABLED == true,
+		focus = silentFocusName,
+		wl = wl,
+		lockTarget = selectedLockTargetName,
+	}
+end
+
+local function applyConfig(name, data)
+	attackFrequencyText = tostring(tonumber(data.freq) or 2)
+	if freqSlider then
+		freqSlider.set(tonumber(attackFrequencyText) or 2, false)
+	end
+
+	setAttackEnabled(data.aura == true)
+	if auraToggle then
+		auraToggle.setOn(attackEnabled)
+	end
+
+	setAutoKnifeEnabled(data.knife == true)
+	if knifeToggle then
+		knifeToggle.setOn(autoKnifeEnabled)
+	end
+
+	setSilentTracerEnabled(data.tracer == true)
+	if tracerToggle then
+		tracerToggle.setOn(silentTracerEnabled)
+	end
+
+	setSilentFireEnabled(data.silent == true)
+	if silentToggle then
+		silentToggle.setOn(silentFireEnabled)
+	end
+
+	setESPEnabled(data.esp == true)
+	if espToggle then
+		espToggle.setOn(ESP_ENABLED)
+	end
+
+	silentFocusName = nil
+	if type(data.focus) == "string" and findPlayerByName(data.focus) then
+		silentFocusName = data.focus
+	end
+
+	silentWhitelist = {}
+	if type(data.wl) == "table" then
+		for _, n in ipairs(data.wl) do
+			if type(n) == "string" and findPlayerByName(n) then
+				silentWhitelist[n] = true
+			end
+		end
+	end
+
+	selectedLockTargetName = nil
+	if type(data.lockTarget) == "string" and findPlayerByName(data.lockTarget) then
+		selectedLockTargetName = data.lockTarget
+	end
+
+	refreshAllLists()
+	lastUsed = name
+	persist()
+	print("[配置] 已加载：" .. name)
+end
+
+-- ===================== 页面内容（全部由上面这套控件拼出来） =====================
+local function makeListHolder(page)
+	local holder = Instance.new("Frame")
+	holder.Name = "ListHolder"
+	holder.Size = UDim2.new(1, 0, 0, 0)
+	holder.AutomaticSize = Enum.AutomaticSize.Y
+	holder.BackgroundTransparency = 1
+	holder.LayoutOrder = nextLayout()
+	holder.Parent = page
+	local lay = Instance.new("UIListLayout")
+	lay.Padding = UDim.new(0, 4)
+	lay.SortOrder = Enum.SortOrder.LayoutOrder
+	lay.Parent = holder
+	return holder
+end
+
+local function clearHolder(holder)
+	for _, ch in ipairs(holder:GetChildren()) do
+		if ch:IsA("TextButton") or ch:IsA("TextLabel") or ch:IsA("Frame") then
+			ch:Destroy()
+		end
+	end
+end
+
+local function paintRow(btn, active)
+	local label = btn:FindFirstChildOfClass("TextLabel")
+	if active then
+		btn.BackgroundColor3 = Color3.fromRGB(120, 66, 210)
+		if label then
+			label.TextColor3 = Color3.new(1, 1, 1)
+		end
+	else
+		btn.BackgroundColor3 = Color3.fromRGB(38, 29, 58)
+		if label then
+			label.TextColor3 = Color3.fromRGB(235, 224, 255)
+		end
+	end
+end
+
+local focusHolder, whitelistHolder, lockHolder, tpHolder, infoHolder
+local refreshFocusList, refreshWhitelistList, refreshLockList, refreshTpList, refreshInfoList
+
+-- ============ 主面板 ============
+local pageMain = newPage("主面板")
+
+pageMain.section("自动攻击")
+freqSlider = pageMain.slider("每秒攻击次数", tonumber(attackFrequencyText) or 2, 1, 30, function(v)
+	attackFrequencyText = tostring(v)
+end)
+auraToggle = pageMain.toggle("低配杀戮光环（拿刀）", savedState.autoAttack == true, function(v)
+	setAttackEnabled(v)
+end)
+knifeToggle = pageMain.toggle("自动拿刀（Crude Knife）", savedState.autoKnife ~= false, function(v)
+	setAutoKnifeEnabled(v)
+end)
+
+pageMain.section("静默连发")
+silentToggle = pageMain.toggle("静默连发", savedState.silentFire == true, function(v)
+	setSilentFireEnabled(v)
+end)
+tracerToggle = pageMain.toggle("白色特效", savedState.silentTracer == true, function(v)
+	setSilentTracerEnabled(v)
+end)
+pageMain.button("飞行", function()
+	task.spawn(function()
+		local urls = {
+			"https://ghproxy.net/https://raw.githubusercontent.com/XNEOFF/FlyGuiV3/main/FlyGuiV3.txt",
+			"https://raw.githubusercontent.com/XNEOFF/FlyGuiV3/main/FlyGuiV3.txt",
+		}
+		local lastErr = "未知错误"
+		for _, url in ipairs(urls) do
+			local ok, src = pcall(function()
+				return game:HttpGet(url)
+			end)
+			if ok and type(src) == "string" and #src > 100 then
+				local fn, err = loadstring(src)
+				if fn then
+					local ok2, e = pcall(fn)
+					if not ok2 then
+						notify("飞行脚本运行失败：" .. tostring(e), "飞行")
+					end
+					return
+				end
+				lastErr = tostring(err)
+			else
+				lastErr = tostring(src)
+			end
+		end
+		notify("飞行脚本加载失败：" .. lastErr, "飞行")
+	end)
+end)
+
+pageMain.section("ESP")
+espToggle = pageMain.toggle("ESP 显示", savedState.esp == true, function(v)
+	setESPEnabled(v)
+end)
+
+pageMain.section("面板")
+pageMain.button("完全关闭脚本", function()
+	cleanup()
+end)
+pageMain.note("顶部分类是按钮，点一下切到对应页面；标题栏「−」收起面板。")
+
+-- ============ 目标筛选 ============
+local pageFilter = newPage("目标筛选")
+
+pageFilter.section("黑名单（只打选中）")
+pageFilter.note("点一个人就只打他；点「不聚焦」恢复自动选敌。")
+focusHolder = makeListHolder(pageFilter.page)
+
+pageFilter.section("白名单（多选，不攻击）")
+pageFilter.note("再点一次取消；白名单里的人不会被光环和静默连发打。")
+whitelistHolder = makeListHolder(pageFilter.page)
+
+-- ============ 锁人 ============
+local pageLock = newPage("锁人")
+
+pageLock.section("锁人目标")
+pageLock.note("点一个人设为锁人目标，开启下面的开关才会生效。")
+lockHolder = makeListHolder(pageLock.page)
+
+pageLock.section("开关")
+lockOnToggleCtl = pageLock.toggle("锁人", savedState.lockOn == true, function(Value)
+	if Value then
+		local target = lockOn.target or getSelectedLockTarget()
+		if not target or not target.Parent or target.Parent ~= Players then
+			notify("请先在上面选一名玩家作为锁人目标", "锁人")
+			lockOnToggleCtl.setOn(false)
+			return
+		end
+		local ok = startLockOn(target)
+		if not ok then
+			lockOnToggleCtl.setOn(false)
+		end
+	else
+		stopLockOn()
+	end
+end)
+lockAllToggleCtl = pageLock.toggle("锁全服（人死了换下一个）", savedState.lockAllServer == true, function(Value)
+	if Value then
+		local ok = startLockAll()
+		if not ok then
+			lockAllToggleCtl.setOn(false)
+		end
+	else
+		lockAll.enabled = false
+		stopLockOn()
+	end
+end)
+
+-- 脚本内部通过 :Set 改开关状态，这里把两种写法接起来
+lockOnToggle = {
+	Set = function(_, v)
+		if lockOnToggleCtl then
+			lockOnToggleCtl.setOn(v and true or false)
+		end
+	end,
+}
+lockAllToggle = {
+	Set = function(_, v)
+		if lockAllToggleCtl then
+			lockAllToggleCtl.setOn(v and true or false)
+		end
+	end,
+}
+
+-- ============ 获取武器 ============
+local pageWeapon = newPage("获取武器")
+pageWeapon.section("选择武器")
+pageWeapon.note("用”爱”制作")
+for _, wname in ipairs({ "mp5", "雷明顿870", "m700（通行证）", "m4a1（通行证）" }) do
+	pageWeapon.button(wname, function()
+		teleportToWeapon(wname)
+	end)
+end
+
+-- ============ 玩家传送 ============
+local pageTp = newPage("玩家传送")
+pageTp.section("在线玩家")
+pageTp.note("点名字直接传到他背后。")
+pageTp.button("刷新玩家列表", function()
+	refreshAllLists()
+end)
+tpHolder = makeListHolder(pageTp.page)
+
+-- ============ 玩家信息 ============
+local pageInfo = newPage("玩家信息")
+pageInfo.section("血量信息")
+pageInfo.note("点「刷新玩家血量信息」拉取当前血量。")
+pageInfo.button("刷新玩家血量信息", function()
+	refreshInfoList()
+end)
+infoHolder = makeListHolder(pageInfo.page)
+
+-- ===================== 列表刷新 =====================
+refreshFocusList = function()
+	clearHolder(focusHolder)
+	local noneBtn = makeButton(focusHolder, "不聚焦（自动选敌）", function()
+		silentFocusName = nil
+		refreshAllLists()
+	end)
+	paintRow(noneBtn, silentFocusName == nil)
+
+	local count = 0
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= player then
+			count = count + 1
+			local pname = p.Name
+			local btn = makeButton(focusHolder, pname .. " | " .. getTeamLabelCn(p.Team), function()
+				silentFocusName = pname
+				local target = findPlayerByName(pname)
+				if target and target.Team and player.Team and target.Team == player.Team then
+					notify("你选择的是队友，静默连发不会攻击队友", "静默连发")
+				end
+				refreshAllLists()
+			end)
+			paintRow(btn, silentFocusName == pname)
+		end
+	end
+	if count == 0 then
+		makeNote(focusHolder, "服务器里还没有其他玩家。")
+	end
+end
+
+refreshWhitelistList = function()
+	clearHolder(whitelistHolder)
+	local count = 0
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= player then
+			count = count + 1
+			local pname = p.Name
+			local on = silentWhitelist[pname] == true
+			local btn = makeButton(whitelistHolder, (on and "✓ " or "· ") .. pname .. " | " .. getTeamLabelCn(p.Team), function()
+				if silentWhitelist[pname] then
+					silentWhitelist[pname] = nil
+				else
+					silentWhitelist[pname] = true
+				end
+				refreshWhitelistList()
+			end)
+			paintRow(btn, on)
+		end
+	end
+	if count == 0 then
+		makeNote(whitelistHolder, "服务器里还没有其他玩家。")
+	end
+end
+
+refreshLockList = function()
+	clearHolder(lockHolder)
+	local count = 0
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= player then
+			count = count + 1
+			local pname = p.Name
+			local btn = makeButton(lockHolder, pname .. " | " .. getTeamLabelCn(p.Team), function()
+				selectedLockTargetName = pname
+				local target = findPlayerByName(pname)
+				lockOn.target = target
+				if lockOn.enabled and target then
+					lockCameraToTarget(target)
+				end
+				refreshAllLists()
+			end)
+			paintRow(btn, selectedLockTargetName == pname)
+		end
+	end
+	if count == 0 then
+		makeNote(lockHolder, "服务器里还没有其他玩家。")
+	end
+end
+
+refreshTpList = function()
+	clearHolder(tpHolder)
+	local count = 0
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= player then
+			count = count + 1
+			local pname = p.Name
+			makeButton(tpHolder, pname .. " | " .. getTeamLabelCn(p.Team), function()
+				local target = findPlayerByName(pname)
+				if target then
+					selectTargetPlayer(target)
+				end
+			end)
+		end
+	end
+	if count == 0 then
+		makeNote(tpHolder, "服务器里还没有其他玩家。")
+	end
+end
+
+refreshInfoList = function()
+	clearHolder(infoHolder)
+	local count = 0
+	for _, p in ipairs(Players:GetPlayers()) do
+		count = count + 1
+		local hp = 0
+		local char = p.Character
+		if char then
+			local hum = char:FindFirstChildOfClass("Humanoid")
+			if hum then
+				hp = math.floor((hum.Health / hum.MaxHealth) * 100)
+			end
+		end
+		makeButton(infoHolder, string.format("%s | %d%%", p.Name, hp))
+	end
+	if count == 0 then
+		makeNote(infoHolder, "当前没有玩家。")
+	end
+end
+
+refreshAllLists = function()
+	pruneSilentSelections()
+	refreshFocusList()
+	refreshWhitelistList()
+	refreshLockList()
+	refreshTpList()
+	refreshInfoList()
+end
+
+closeCustomUI = function()
+	if uiGui then
+		pcall(function()
+			uiGui:Destroy()
+		end)
+	end
+end
+
+-- ===================== 设置页 =====================
+local page3 = newPage("设置")
+page3.section("界面")
+page3.button("收起面板", function()
+	uiToggleExpand()
+end)
+
+page3.section("配置")
+
+local inputRow = Instance.new("Frame")
+inputRow.Size = UDim2.new(1, 0, 0, 36)
+inputRow.BackgroundTransparency = 1
+inputRow.LayoutOrder = nextLayout()
+inputRow.Parent = page3.page
+
+local nameBox = Instance.new("TextBox")
+nameBox.Size = UDim2.new(1, -112, 1, 0)
+nameBox.BackgroundColor3 = Color3.fromRGB(34, 26, 52)
+nameBox.BorderSizePixel = 0
+nameBox.Font = Enum.Font.Gotham
+nameBox.TextSize = 12
+nameBox.TextColor3 = Color3.fromRGB(235, 228, 250)
+nameBox.PlaceholderText = "输入配置名称"
+nameBox.PlaceholderColor3 = Color3.fromRGB(120, 110, 145)
+nameBox.Text = ""
+nameBox.ClearTextOnFocus = false
+nameBox.TextXAlignment = Enum.TextXAlignment.Left
+nameBox.Parent = inputRow
+local nbc = Instance.new("UICorner")
+nbc.CornerRadius = UDim.new(0, 8)
+nbc.Parent = nameBox
+local npad = Instance.new("UIPadding")
+npad.PaddingLeft = UDim.new(0, 8)
+npad.Parent = nameBox
+
+local createBtn = Instance.new("TextButton")
+createBtn.AnchorPoint = Vector2.new(1, 0)
+createBtn.Position = UDim2.new(1, 0, 0, 0)
+createBtn.Size = UDim2.fromOffset(104, 34)
+createBtn.BackgroundColor3 = Color3.fromRGB(120, 66, 210)
+createBtn.BorderSizePixel = 0
+createBtn.Font = Enum.Font.GothamBold
+createBtn.TextSize = 12
+createBtn.TextColor3 = Color3.new(1, 1, 1)
+createBtn.Text = "创建配置"
+createBtn.AutoButtonColor = false
+createBtn.Parent = inputRow
+local cbc = Instance.new("UICorner")
+cbc.CornerRadius = UDim.new(0, 8)
+cbc.Parent = createBtn
+
+local listHolder = Instance.new("Frame")
+listHolder.Size = UDim2.new(1, 0, 0, 0)
+listHolder.AutomaticSize = Enum.AutomaticSize.Y
+listHolder.BackgroundTransparency = 1
+listHolder.LayoutOrder = nextLayout()
+listHolder.Parent = page3.page
+
+local listLayout = Instance.new("UIListLayout")
+listLayout.Padding = UDim.new(0, 6)
+listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+listLayout.Parent = listHolder
+
+local function tinyBtn(parent, rightOffset, label, bgColor, cb)
+	local b = Instance.new("TextButton")
+	b.AnchorPoint = Vector2.new(1, 0.5)
+	b.Position = UDim2.new(1, rightOffset, 0.5, 0)
+	b.Size = UDim2.fromOffset(58, 26)
+	b.BackgroundColor3 = bgColor
+	b.BorderSizePixel = 0
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 11
+	b.TextColor3 = Color3.new(1, 1, 1)
+	b.Text = label
+	b.AutoButtonColor = false
+	b.Parent = parent
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 7)
+	c.Parent = b
+	local last = 0
+	b.MouseButton1Click:Connect(function()
+		if os.clock() - last < 0.3 then
+			return
+		end
+		last = os.clock()
+		if cb then
+			pcall(cb)
+		end
+	end)
+	return b
+end
+
+local rebuildList
+
+local function buildRow(name, order)
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, 0, 0, 42)
+	row.BorderSizePixel = 0
+	row.LayoutOrder = order
+	row.Parent = listHolder
+	local isLast = (name == lastUsed)
+	row.BackgroundColor3 = isLast and Color3.fromRGB(60, 44, 100) or Color3.fromRGB(34, 26, 52)
+	local rc = Instance.new("UICorner")
+	rc.CornerRadius = UDim.new(0, 8)
+	rc.Parent = row
+
+	local l = Instance.new("TextLabel")
+	l.Position = UDim2.fromOffset(10, 0)
+	l.Size = UDim2.new(1, -196, 1, 0)
+	l.BackgroundTransparency = 1
+	l.Text = name
+	l.Font = Enum.Font.GothamBold
+	l.TextSize = 12
+	l.TextColor3 = isLast and Color3.fromRGB(232, 220, 255) or Color3.fromRGB(220, 212, 238)
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.TextTruncate = Enum.TextTruncate.AtEnd
+	l.Parent = row
+
+	tinyBtn(row, -62, "删除", Color3.fromRGB(92, 44, 60), function()
+		configs[name] = nil
+		if lastUsed == name then
+			lastUsed = nil
+		end
+		persist()
+		rebuildList()
+		print("[配置] 已删除：" .. name)
+	end)
+
+	tinyBtn(row, -124, "保存", Color3.fromRGB(58, 96, 72), function()
+		configs[name] = snapshot()
+		lastUsed = name
+		persist()
+		rebuildList()
+		print("[配置] 已保存当前功能到：" .. name)
+	end)
+
+	tinyBtn(row, -186, "加载", Color3.fromRGB(96, 66, 168), function()
+		local data = configs[name]
+		if data then
+			applyConfig(name, data)
+			rebuildList()
+		end
+	end)
+end
+
+rebuildList = function()
+	for _, child in ipairs(listHolder:GetChildren()) do
+		if child:IsA("Frame") or child:IsA("TextButton") then
+			child:Destroy()
+		end
+	end
+	local names = {}
+	for n in pairs(configs) do
+		table.insert(names, n)
+	end
+	table.sort(names)
+	if #names == 0 then
+		local hint = Instance.new("TextLabel")
+		hint.Size = UDim2.new(1, 0, 0, 30)
+		hint.BackgroundTransparency = 1
+		hint.Text = "还没有配置，先在上面输入名字点「创建配置」"
+		hint.Font = Enum.Font.Gotham
+		hint.TextSize = 10
+		hint.TextColor3 = Color3.fromRGB(140, 130, 165)
+		hint.TextXAlignment = Enum.TextXAlignment.Left
+		hint.TextWrapped = true
+		hint.LayoutOrder = 1
+		hint.Parent = listHolder
+		return
+	end
+	for i, name in ipairs(names) do
+		buildRow(name, i)
+	end
+end
+
+createBtn.MouseButton1Click:Connect(function()
+	local rawName = nameBox.Text
+	if type(rawName) ~= "string" then
+		return
+	end
+	rawName = string.gsub(rawName, "^%s*(.-)%s*$", "%1")
+	if rawName == "" then
+		print("[配置] 名字不能为空")
+		return
+	end
+	configs[rawName] = snapshot()
+	lastUsed = rawName
+	persist()
+	nameBox.Text = ""
+	rebuildList()
+	print("[配置] 已创建：" .. rawName)
+end)
+
+local saveBtn = Instance.new("TextButton")
+saveBtn.Size = UDim2.new(1, 0, 0, 38)
+saveBtn.BackgroundColor3 = Color3.fromRGB(58, 96, 72)
+saveBtn.BorderSizePixel = 0
+saveBtn.Font = Enum.Font.GothamBold
+saveBtn.TextSize = 12
+saveBtn.TextColor3 = Color3.new(1, 1, 1)
+saveBtn.Text = "保存当前配置"
+saveBtn.AutoButtonColor = false
+saveBtn.LayoutOrder = nextLayout()
+saveBtn.Parent = page3.page
+local sbc = Instance.new("UICorner")
+sbc.CornerRadius = UDim.new(0, 9)
+sbc.Parent = saveBtn
+
+saveBtn.MouseButton1Click:Connect(function()
+	if not lastUsed then
+		print("[配置] 没有选中的配置，先在列表里点「保存」或创建新配置")
+		return
+	end
+	configs[lastUsed] = snapshot()
+	persist()
+	rebuildList()
+	print("[配置] 当前功能已保存到：" .. lastUsed)
+end)
+
+page3.note("配置存在执行器本地文件 DSH_UI/Profiles.json，下次开脚本会自动读回来，点「加载」就恢复当时的开关状态。")
+
+-- ===================== 启动 =====================
+loadPersisted()
+rebuildList()
+showPage(1)
+
+-- ===== 按上次存档恢复开关状态 =====
+if savedState.autoKnife ~= false then
+	setAutoKnifeEnabled(true)
+end
+knifeToggle.setOn(autoKnifeEnabled)
+
+if savedState.autoAttack == true then
+	setAttackEnabled(true)
+end
+auraToggle.setOn(attackEnabled)
+
+if savedState.esp == true then
+	setESPEnabled(true)
+end
+espToggle.setOn(ESP_ENABLED)
+
+if savedState.silentTracer == true then
+	setSilentTracerEnabled(true)
+end
+tracerToggle.setOn(silentTracerEnabled)
+
+if savedState.silentFire == true then
+	setSilentFireEnabled(true)
+end
+silentToggle.setOn(silentFireEnabled)
+
+if savedState.lockAllServer == true then
+	lockAll.enabled = true
+	lockAllToggleCtl.setOn(true)
+	local picked = false
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= player and not p:GetAttribute("KO") then
+			local target = findPlayerByName(p.Name)
+			if target then
+				picked = startLockOn(target) == true
+			end
+			break
+		end
+	end
+	if not picked then
+		lockAll.enabled = false
+		lockAllToggleCtl.setOn(false)
+	end
+elseif savedState.lockOn == true then
+	local target = findPlayerByName(selectedLockTargetName)
+	if target then
+		lockOnToggleCtl.setOn(startLockOn(target) == true)
+	end
+end
+
+-- ===== 玩家进出时刷新各页列表 =====
+Players.PlayerAdded:Connect(function()
+	refreshAllLists()
+end)
+
+Players.PlayerRemoving:Connect(function(leavingPlayer)
+	if selectedTarget == leavingPlayer then
+		selectedTarget = nil
+	end
+	if lockOn.target == leavingPlayer then
+		lockOn.target = getSelectedLockTarget()
+		if lockOn.enabled and not lockOn.target then
+			stopLockOn()
+		end
+	end
+	refreshAllLists()
+end)
+
+Players.ChildRemoved:Connect(function(child)
+	if child:IsA("Player") then
+		refreshAllLists()
+	end
+end)
+
+refreshAllLists()
+
+task.spawn(function()
+	while true do
+		task.wait(3)
+		if not stateSaverPaused then
+			pcall(saveStateNow)
+		end
+	end
+end)
+
+print("[UI] 骇客人生脚本 已加载（分页悬浮 UI）")
+end
+
+buildScriptUI()
